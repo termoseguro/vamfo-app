@@ -1,0 +1,135 @@
+import { Slot, useRouter, useSegments } from "expo-router";
+import { useEffect } from "react";
+import { Platform } from "react-native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { AuthProvider, useAuth } from "../lib/AuthProvider";
+import {
+  registerForPushNotificationsAsync,
+  setupNotificationResponseHandler,
+  showLocalNotification,
+} from "../lib/notifications";
+import { supabase } from "../lib/supabase";
+
+function RootNavigator() {
+  const { session, profile, loading, user } = useAuth();
+  const segments = useSegments();
+  const router   = useRouter();
+
+  // ── Push notifications (iOS / Android) ──────────────────────
+  useEffect(() => {
+    if (!user) return;
+    registerForPushNotificationsAsync(user.id);
+    return setupNotificationResponseHandler(router);
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Web: notificações locais via Realtime ────────────────────
+  // No browser o Expo Push Token não funciona, então ouvimos
+  // mudanças no banco via Realtime e mostramos notificações locais.
+  useEffect(() => {
+    if (Platform.OS !== "web" || !user) return;
+
+    const channel = supabase
+      .channel("web-notifications")
+      .on(
+        "postgres_changes",
+        {
+          event:  "INSERT",
+          schema: "public",
+          table:  "messages",
+          filter: `sender_id=neq.${user.id}`,
+        },
+        async (payload) => {
+          const msg = payload.new as {
+            sender_id: string;
+            content:   string;
+            match_id:  string;
+          };
+
+          const { data } = await supabase
+            .from("users")
+            .select("name")
+            .eq("id", msg.sender_id)
+            .single();
+
+          showLocalNotification(
+            data?.name ?? "Nova mensagem",
+            (msg.content ?? "").slice(0, 80),
+            { screen: "chat", matchId: msg.match_id }
+          );
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event:  "UPDATE",
+          schema: "public",
+          table:  "matches",
+          filter: "status=eq.vamfo",
+        },
+        async (payload) => {
+          const match = payload.new as {
+            id:       string;
+            user1_id: string;
+            user2_id: string;
+          };
+
+          // RLS já filtra, mas garante que é um match do usuário
+          if (match.user1_id !== user.id && match.user2_id !== user.id) return;
+
+          const otherId =
+            match.user1_id === user.id ? match.user2_id : match.user1_id;
+
+          const { data } = await supabase
+            .from("users")
+            .select("name")
+            .eq("id", otherId)
+            .single();
+
+          showLocalNotification(
+            "Deu VAMFO! 🎉",
+            `${data?.name ?? "Alguém"} curtiu você de volta!`,
+            { screen: "chat", matchId: match.id }
+          );
+        }
+      )
+      .subscribe();
+
+    return () => { supabase.removeChannel(channel); };
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Routing ─────────────────────────────────────────────────
+  useEffect(() => {
+    if (loading) return;
+
+    const inAuthGroup = segments[0] === "(auth)";
+
+    if (!session) {
+      // Não logado → vai pra login
+      if (!inAuthGroup) {
+        router.replace("/(auth)/login");
+      }
+    } else if (!profile) {
+      // Logado mas sem perfil → vai pro onboarding
+      if (segments[0] !== "onboarding") {
+        router.replace("/onboarding");
+      }
+    } else {
+      // Logado e com perfil → vai pra home
+      if (inAuthGroup || segments[0] === "onboarding") {
+        router.replace("/(tabs)");
+      }
+    }
+  }, [session, profile, loading, segments]);
+
+  return <Slot />;
+}
+
+export default function RootLayout() {
+  return (
+    <SafeAreaProvider>
+      <AuthProvider>
+        <RootNavigator />
+      </AuthProvider>
+    </SafeAreaProvider>
+  );
+}

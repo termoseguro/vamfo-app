@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "VAMFO",
+    "slug": "vamfo",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "scheme": "vamfo",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#D4808F"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.vamfo.app",
+      "infoPlist": {
+        "NSUserNotificationUsageDescription": "Receba alertas de matches, mensagens e O Trato."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#D4808F",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "package": "com.vamfo.app"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-web-browser",
+      "@react-native-community/datetimepicker",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#C2697A",
+          "sounds": []
+        }
+      ]
+    ]
+  }
+}

@@ -1,0 +1,1054 @@
+/**
+ * VAMFO — A Pista (Discovery Screen)
+ * app/(tabs)/index.tsx
+ *
+ * The dopamine machine. Cards 9:16, VIP story rings, neon Pique,
+ * match modal, haptics, blind mode glass effect.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  Image,
+  ActivityIndicator,
+  Modal,
+  ScrollView,
+  FlatList,
+  Animated,
+  Easing,
+  Platform,
+  Alert,
+} from "react-native";
+import { useFocusEffect, useRouter } from "expo-router";
+import * as Location from "expo-location";
+import { useAuth } from "../../lib/AuthProvider";
+import { supabase } from "../../lib/supabase";
+import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
+import PiqueSurge from "../../components/PiqueSurge";
+import SwipeCard, { CARD_W, CARD_H } from "../../components/SwipeCard";
+import PressableScale from "../../components/PressableScale";
+
+// ─── Haptics (graceful degradation) ────────────────────────
+let Haptics: { impactAsync: (s: any) => Promise<void> } | null = null;
+try { Haptics = require("expo-haptics"); } catch (_) {}
+const impact = (style: "light" | "medium" | "heavy" = "light") => {
+  Haptics?.impactAsync(style as any).catch(() => {});
+};
+
+// CARD_W e CARD_H são importados de SwipeCard.tsx (4:5 ratio)
+
+// ─── Types ───────────────────────────────────────────────────
+type DiscoveryProfile = {
+  id: string;
+  name: string;
+  bio: string | null;
+  birthday: string | null;
+  city: string | null;
+  neighborhood: string | null;
+  job_title: string | null;
+  height_cm: number | null;
+  education: string | null;
+  looking_for: string | null;
+  aura_score: number;
+  is_top_rated: boolean;
+  is_verified?: boolean;
+  is_recently_active?: boolean;
+  interests: string[];
+  prompt1_question: string | null;
+  prompt1_answer: string | null;
+  prompt2_question: string | null;
+  prompt2_answer: string | null;
+  photo_url: string | null;
+  availability_status: string | null;
+  distance_km: number | null;
+  is_blind_mode?: boolean;
+};
+
+type VipProfile = {
+  id: string;
+  name: string;
+  aura_score: number;
+  city: string | null;
+  photo_url: string | null;
+  is_top_rated: boolean;
+};
+
+// ─── Helpers ─────────────────────────────────────────────────
+function calcAge(birthday: string | null): number | null {
+  if (!birthday) return null;
+  const birth = new Date(birthday);
+  const now = new Date();
+  let age = now.getFullYear() - birth.getFullYear();
+  const m = now.getMonth() - birth.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < birth.getDate())) age--;
+  return age;
+}
+
+function distanceLabel(km: number): string {
+  if (km < 1) return `< 1 km`;
+  if (km <= 2) return `${km} km · ~${Math.round(km * 12)} min a pé`;
+  if (km <= 15) return `${km} km · ~${Math.round(km * 2)} min de carro`;
+  return `${km} km · ~${Math.round(km * 1.5)} min de carro`;
+}
+
+const EDUCATION_LABELS: Record<string, string> = {
+  ensino_medio: "Ensino Médio",
+  superior_incompleto: "Superior Incompleto",
+  superior: "Superior",
+  pos_graduacao: "Pós-Graduação",
+  mestrado: "Mestrado",
+  doutorado: "Doutorado",
+};
+
+const LOOKING_FOR_LABELS: Record<string, string> = {
+  serious: "Algo sério",
+  casual: "Casual",
+  friendship: "Amizade",
+  not_sure: "Ainda não sei",
+};
+
+const AVAILABILITY_CONFIG: Record<string, { label: string; color: string }> = {
+  bora_hoje:      { label: "🟢 Bora Hoje",    color: "#22C55E" },
+  so_no_fds:      { label: "🟡 Só no FDS",    color: "#EAB308" },
+  tomar_um_drink: { label: "🔵 Um Drink",     color: "#3B82F6" },
+};
+
+const DISTANCE_OPTIONS: { label: string; km: number | null }[] = [
+  { label: "A pé",     km: 3    },
+  { label: "15 min",   km: 15   },
+  { label: "30 min",   km: 30   },
+  { label: "1h",       km: 60   },
+  { label: "Qualquer", km: null },
+];
+
+const AVAILABILITY_FILTER_OPTIONS: { label: string; value: string | null }[] = [
+  { label: "Todos",      value: null            },
+  { label: "🟢 Hoje",   value: "bora_hoje"      },
+  { label: "🟡 No FDS", value: "so_no_fds"      },
+  { label: "🔵 Drink",  value: "tomar_um_drink" },
+];
+
+const STATUS_OPTIONS = [
+  { value: "bora_hoje",      label: "🟢 Bora Hoje",     desc: "Pronto para fechar O Trato hoje!" },
+  { value: "so_no_fds",      label: "🟡 Só no FDS",     desc: "Guardando energia para sexta ou sábado." },
+  { value: "tomar_um_drink", label: "🔵 Tomar um Drink", desc: "Quer sair primeiro, sem pressa." },
+];
+
+// ─────────────────────────────────────────────────────────────
+//  VIP AVATAR RING — pulsing gold border
+// ─────────────────────────────────────────────────────────────
+function VipRing({ item, onPress }: { item: VipProfile; onPress: () => void }) {
+  const pulse = useRef(new Animated.Value(0.8)).current;
+
+  useEffect(() => {
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 1000, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.8, duration: 1000, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+      ])
+    ).start();
+  }, []);
+
+  return (
+    <TouchableOpacity style={styles.vipCard} onPress={onPress} activeOpacity={0.85}>
+      <View style={styles.vipRingOuter}>
+        <Animated.View style={[styles.vipRingInner, { transform: [{ scale: pulse }] }]} />
+        <View style={styles.vipAvatarWrapper}>
+          {item.photo_url ? (
+            <Image source={{ uri: item.photo_url }} style={styles.vipAvatar} />
+          ) : (
+            <View style={[styles.vipAvatar, styles.vipAvatarEmpty]}>
+              <Text style={styles.vipAvatarLetter}>{item.name.charAt(0)}</Text>
+            </View>
+          )}
+          {item.is_top_rated && (
+            <View style={styles.vipStarBadge}>
+              <Text style={styles.vipStarText}>★</Text>
+            </View>
+          )}
+        </View>
+      </View>
+      <Text style={styles.vipName} numberOfLines={1}>{item.name.split(" ")[0]}</Text>
+      <Text style={styles.vipAuraLabel}>✨ {Number(item.aura_score).toFixed(1)}</Text>
+    </TouchableOpacity>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+//  RADAR PULSE — empty state animation
+// ─────────────────────────────────────────────────────────────
+function RadarPulse({ color }: { color: string }) {
+  const ring1 = useRef(new Animated.Value(0)).current;
+  const ring2 = useRef(new Animated.Value(0)).current;
+  const ring3 = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const makeLoop = (val: Animated.Value, delay: number) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(val, { toValue: 0, duration: 0, useNativeDriver: true }),
+          Animated.delay(delay),
+          Animated.timing(val, {
+            toValue: 1,
+            duration: 2200,
+            easing: Easing.out(Easing.ease),
+            useNativeDriver: true,
+          }),
+        ])
+      );
+    const a1 = makeLoop(ring1, 0);
+    const a2 = makeLoop(ring2, 730);
+    const a3 = makeLoop(ring3, 1460);
+    a1.start(); a2.start(); a3.start();
+    return () => { a1.stop(); a2.stop(); a3.stop(); };
+  }, []);
+
+  const rings = [ring1, ring2, ring3];
+  return (
+    <View style={radarStyles.wrap}>
+      {rings.map((r, i) => {
+        const scale   = r.interpolate({ inputRange: [0, 1], outputRange: [0.15, 1.5] });
+        const opacity = r.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0.75, 0.3, 0] });
+        return (
+          <Animated.View
+            key={i}
+            style={{
+              position: "absolute",
+              top: 0, left: 0, right: 0, bottom: 0,
+              borderRadius: 80,
+              borderWidth: 1.5,
+              borderColor: color,
+              opacity,
+              transform: [{ scale }],
+            }}
+          />
+        );
+      })}
+      <View style={[radarStyles.core, { borderColor: color, backgroundColor: color + "18" }]}>
+        <Text style={[radarStyles.coreIcon, { color }]}>◉</Text>
+      </View>
+    </View>
+  );
+}
+
+const radarStyles = StyleSheet.create({
+  wrap: {
+    width: 140,
+    height: 140,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  core: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 2,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  coreIcon: { fontSize: 20 },
+});
+
+// SwipeCard importado de components/SwipeCard.tsx
+
+// ─────────────────────────────────────────────────────────────
+//  MAIN COMPONENT
+// ─────────────────────────────────────────────────────────────
+export default function APista() {
+  const { user } = useAuth();
+  const router   = useRouter();
+
+  const [profiles, setProfiles]         = useState<DiscoveryProfile[]>([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [loading, setLoading]           = useState(true);
+  const [acting, setActing]             = useState(false);
+  const [matchModal, setMatchModal]     = useState<{ name: string; photoUrl: string | null; matchId: string } | null>(null);
+  const [myPhotoUrl, setMyPhotoUrl]     = useState<string | null>(null);
+
+  // VIP
+  const [vipProfiles, setVipProfiles]   = useState<VipProfile[]>([]);
+
+  // Location
+  const [location, setLocation]         = useState<{ lat: number; lng: number } | null>(null);
+
+  // Filters
+  const [maxKm, setMaxKm]               = useState<number | null>(null);
+  const [availFilter, setAvailFilter]   = useState<string | null>(null);
+  const [showFilters, setShowFilters]   = useState(false);
+
+  // My status
+  const [myStatus, setMyStatus]         = useState<string | null>(null);
+  const [showStatusModal, setShowStatusModal] = useState(false);
+  const [settingStatus, setSettingStatus]     = useState(false);
+
+  // Match modal animation
+  const matchScale = useRef(new Animated.Value(0.7)).current;
+  const matchOp    = useRef(new Animated.Value(0)).current;
+
+  // ── Effects ────────────────────────────────────────────────
+  useEffect(() => {
+    if (!user) return;
+    (async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted") return;
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      setLocation(coords);
+      await supabase.from("users").update({ default_lat: coords.lat, default_lng: coords.lng }).eq("id", user.id);
+    })();
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    supabase.from("users").select("availability_status").eq("id", user.id).single()
+      .then(({ data }) => setMyStatus(data?.availability_status ?? null));
+  }, [user]);
+
+  // Load own photo for the match modal
+  useEffect(() => {
+    if (!user) return;
+    supabase.from("profile_photos").select("photo_path")
+      .eq("user_id", user.id).eq("position", 1).maybeSingle()
+      .then(({ data }) => {
+        if (data?.photo_path) {
+          const { data: u } = supabase.storage.from("profile-photos").getPublicUrl(data.photo_path);
+          setMyPhotoUrl(u.publicUrl);
+        }
+      });
+  }, [user]);
+
+  useEffect(() => {
+    if (matchModal) {
+      Animated.parallel([
+        Animated.spring(matchScale, { toValue: 1, friction: 6, useNativeDriver: true }),
+        Animated.timing(matchOp, { toValue: 1, duration: 200, useNativeDriver: true }),
+      ]).start();
+    } else {
+      matchScale.setValue(0.7);
+      matchOp.setValue(0);
+    }
+  }, [matchModal]);
+
+  // ── Fetch ───────────────────────────────────────────────────
+  async function fetchProfiles() {
+    setLoading(true);
+    const params: Record<string, any> = { p_limit: 20 };
+    if (location) {
+      params.p_lat    = location.lat;
+      params.p_lng    = location.lng;
+      params.p_max_km = maxKm ?? 9999;
+    }
+    if (availFilter) params.p_availability = availFilter;
+
+    const { data, error } = await supabase.rpc("get_discovery_profiles", params);
+
+    if (error || !data) { setProfiles([]); setLoading(false); return; }
+
+    const ids = data.map((p: any) => p.id);
+    const { data: photos } = await supabase
+      .from("profile_photos").select("user_id, photo_path")
+      .in("user_id", ids).eq("position", 1);
+
+    const photoMap: Record<string, string> = {};
+    photos?.forEach((p: any) => {
+      const { data: u } = supabase.storage.from("profile-photos").getPublicUrl(p.photo_path);
+      photoMap[p.user_id] = u.publicUrl;
+    });
+
+    setProfiles(data.map((p: any) => ({ ...p, photo_url: photoMap[p.id] ?? null })));
+    setCurrentIndex(0);
+    setLoading(false);
+  }
+
+  async function fetchVip() {
+    const { data } = await supabase.rpc("get_vip_profiles", { p_limit: 10 });
+    if (!data?.length) return;
+
+    const ids = data.map((p: any) => p.id);
+    const { data: photos } = await supabase
+      .from("profile_photos").select("user_id, photo_path")
+      .in("user_id", ids).eq("position", 1);
+
+    const photoMap: Record<string, string> = {};
+    photos?.forEach((p: any) => {
+      const { data: u } = supabase.storage.from("profile-photos").getPublicUrl(p.photo_path);
+      photoMap[p.user_id] = u.publicUrl;
+    });
+
+    setVipProfiles(data.map((p: any) => ({ ...p, photo_url: photoMap[p.id] ?? null })));
+  }
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchProfiles();
+      fetchVip();
+    }, [location, maxKm, availFilter])
+  );
+
+  // ── Actions ─────────────────────────────────────────────────
+  async function handleLike() {
+    const p = profiles[currentIndex];
+    if (!p || acting) return;
+    impact("light");
+    setActing(true);
+    const { data, error } = await supabase.rpc("like_user", { p_liked_id: p.id });
+    setActing(false);
+    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
+    advance();
+  }
+
+  async function handleBlindLike() {
+    const p = profiles[currentIndex];
+    if (!p || acting) return;
+    impact("light");
+    setActing(true);
+    const { data, error } = await supabase.rpc("like_user", { p_liked_id: p.id, p_blind: true });
+    setActing(false);
+    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
+    advance();
+  }
+
+  async function handlePass() {
+    const p = profiles[currentIndex];
+    if (!p || acting) return;
+    impact("light");
+    setActing(true);
+    await supabase.from("user_passes").insert({ passer_id: user!.id, passed_id: p.id });
+    setActing(false);
+    advance();
+  }
+
+  async function handlePiqueSurge() {
+    const p = profiles[currentIndex];
+    if (!p) return;
+    // Surge completo → envia pique com custo padrão (50 coins)
+    const { data, error } = await supabase.rpc("send_pique", {
+      p_target_id: p.id,
+      p_cost: 50,
+    });
+    if (!error && data?.success) {
+      impact("heavy");
+    }
+  }
+
+  async function handleVipLike(vip: VipProfile) {
+    impact("light");
+    await supabase.rpc("like_user", { p_liked_id: vip.id });
+    setVipProfiles((prev) => prev.filter((v) => v.id !== vip.id));
+  }
+
+  function advance() {
+    const next = currentIndex + 1;
+    setCurrentIndex(next);
+    if (next >= profiles.length - 3) fetchProfiles();
+  }
+
+  async function handleSetStatus(status: string | null) {
+    setSettingStatus(true);
+    await supabase.rpc("set_availability", { p_status: status });
+    setMyStatus(status);
+    setSettingStatus(false);
+    setShowStatusModal(false);
+  }
+
+  const current = profiles[currentIndex];
+
+  // ── Loading ─────────────────────────────────────────────────
+  if (loading) {
+    return (
+      <View style={styles.centerFull}>
+        <ActivityIndicator size="large" color={COLORS.primary} />
+        <Text style={styles.loadingText}>Carregando a pista...</Text>
+      </View>
+    );
+  }
+
+  // ── Render ───────────────────────────────────────────────────
+  return (
+    <View style={styles.root}>
+
+      {/* ── Header ── */}
+      <View style={styles.headerOuter}>
+        <View style={styles.header}>
+          <View>
+            <Text style={styles.headerTitle}>A Pista</Text>
+            {myStatus && (
+              <Text style={styles.headerStatusSub}>
+                {AVAILABILITY_CONFIG[myStatus]?.label}
+              </Text>
+            )}
+          </View>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={[styles.statusBtn, myStatus && styles.statusBtnActive]}
+              onPress={() => setShowStatusModal(true)}
+            >
+              <Text style={styles.statusBtnText}>
+                {myStatus ? AVAILABILITY_CONFIG[myStatus]?.label : "Meu Status"}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.filterToggle, showFilters && styles.filterToggleActive]}
+              onPress={() => setShowFilters((v) => !v)}
+            >
+              <Text style={styles.filterToggleText}>⚙</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Collapsible filters */}
+        {showFilters && (
+          <View style={styles.filtersPanel}>
+            <Text style={styles.filterLabel}>Distância</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {DISTANCE_OPTIONS.map((opt) => (
+                <TouchableOpacity
+                  key={String(opt.km)}
+                  style={[styles.chip, maxKm === opt.km && styles.chipActive]}
+                  onPress={() => setMaxKm(opt.km)}
+                >
+                  <Text style={[styles.chipText, maxKm === opt.km && styles.chipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <Text style={[styles.filterLabel, { marginTop: 10 }]}>Disponibilidade</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {AVAILABILITY_FILTER_OPTIONS.map((opt) => (
+                <TouchableOpacity
+                  key={String(opt.value)}
+                  style={[styles.chip, availFilter === opt.value && styles.chipActive]}
+                  onPress={() => setAvailFilter(opt.value)}
+                >
+                  <Text style={[styles.chipText, availFilter === opt.value && styles.chipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+        )}
+      </View>
+
+      {/* ── VIP Story Rail ── */}
+      {vipProfiles.length > 0 && (
+        <View style={styles.vipRail}>
+          <FlatList
+            horizontal
+            data={vipProfiles}
+            keyExtractor={(item) => item.id}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.vipList}
+            renderItem={({ item }) => (
+              <VipRing item={item} onPress={() => handleVipLike(item)} />
+            )}
+          />
+        </View>
+      )}
+
+      {/* ── Main Stage ── */}
+      {!current ? (
+        <View style={styles.centerFull}>
+          <RadarPulse color={COLORS.primary} />
+          <Text style={styles.emptyTitle}>Limpando a área VIP...</Text>
+          <Text style={styles.emptyText}>
+            O algoritmo está buscando novos{"\n"}perfis na sua região.
+          </Text>
+          <TouchableOpacity style={styles.refreshBtn} onPress={fetchProfiles}>
+            <Text style={styles.refreshText}>Tentar de novo</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={styles.stage}>
+          {/* Card por baixo — peek do próximo perfil */}
+          {profiles[currentIndex + 1] && (
+            <View style={styles.cardBehind}>
+              {profiles[currentIndex + 1].photo_url ? (
+                <Image
+                  source={{ uri: profiles[currentIndex + 1].photo_url! }}
+                  style={StyleSheet.absoluteFillObject}
+                  resizeMode="cover"
+                  blurRadius={2}
+                />
+              ) : (
+                <View style={[StyleSheet.absoluteFillObject, { backgroundColor: COLORS.surfaceHigh }]} />
+              )}
+            </View>
+          )}
+
+          {/* Card atual — swipeable */}
+          <SwipeCard
+            key={current.id}
+            profile={current}
+            onLike={handleLike}
+            onPass={handlePass}
+          />
+
+          {/* ── Action Row — botões com física de pressão ── */}
+          <View style={styles.actionRow}>
+
+            {/* Pass ✕ */}
+            <PressableScale
+              onPress={handlePass}
+              disabled={acting}
+              style={styles.passBtn}
+              scaleTo={0.86}
+            >
+              <Text style={styles.passBtnIcon}>✕</Text>
+            </PressableScale>
+
+            {/* Às Cegas */}
+            <PressableScale
+              onPress={handleBlindLike}
+              disabled={acting}
+              style={styles.blindBtn}
+              scaleTo={0.86}
+            >
+              <Text style={styles.blindBtnIcon}>👁️</Text>
+              <Text style={styles.blindBtnLabel}>Cegas</Text>
+            </PressableScale>
+
+            {/* Pique ⚡ — press-and-hold surge */}
+            <PiqueSurge onComplete={handlePiqueSurge} disabled={acting} />
+
+            {/* Like ♥ */}
+            <PressableScale
+              onPress={handleLike}
+              disabled={acting}
+              style={styles.likeBtn}
+              scaleTo={0.86}
+            >
+              <Text style={styles.likeBtnIcon}>♥</Text>
+            </PressableScale>
+
+          </View>
+        </View>
+      )}
+
+      {/* ── DEU VAMFO Modal ── */}
+      <Modal visible={!!matchModal} transparent animationType="none">
+        <Animated.View style={[styles.matchOverlay, { opacity: matchOp }]}>
+          <Animated.View style={[styles.matchContent, { transform: [{ scale: matchScale }] }]}>
+
+            {/* Dual avatars — them on the left, me on the right */}
+            <View style={styles.matchAvatars}>
+              {/* Their photo */}
+              <View style={[styles.matchAvatar, styles.matchAvatarLeft]}>
+                {matchModal?.photoUrl ? (
+                  <Image source={{ uri: matchModal.photoUrl }} style={styles.matchAvatarImg} />
+                ) : (
+                  <View style={[styles.matchAvatarImg, styles.matchAvatarEmpty]}>
+                    <Text style={styles.matchAvatarLetter}>
+                      {matchModal?.name.charAt(0).toUpperCase()}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Heart separator */}
+              <View style={styles.matchHeartBadge}>
+                <Text style={styles.matchHeartIcon}>♥</Text>
+              </View>
+
+              {/* My photo */}
+              <View style={[styles.matchAvatar, styles.matchAvatarRight]}>
+                {myPhotoUrl ? (
+                  <Image source={{ uri: myPhotoUrl }} style={styles.matchAvatarImg} />
+                ) : (
+                  <View style={[styles.matchAvatarImg, styles.matchAvatarEmpty]}>
+                    <Text style={styles.matchAvatarLetter}>
+                      {user?.email?.charAt(0).toUpperCase() ?? "?"}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </View>
+
+            <Text style={styles.matchEyebrow}>É MÚTUO</Text>
+            <Text style={styles.matchTitle}>Deu VAMFO!</Text>
+            <Text style={styles.matchSub}>
+              Você e{" "}<Text style={styles.matchName}>{matchModal?.name}</Text>{" "}se curtiram.{"\n"}
+              Quem manda a primeira mensagem?
+            </Text>
+
+            <TouchableOpacity
+              style={styles.matchChatBtn}
+              onPress={() => {
+                const id = matchModal?.matchId;
+                setMatchModal(null);
+                if (id) router.push(`/chat/${id}` as any);
+                else router.push("/(tabs)/matches");
+              }}
+            >
+              <Text style={styles.matchChatBtnText}>Mandar mensagem</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.matchSkipBtn} onPress={() => setMatchModal(null)}>
+              <Text style={styles.matchSkipText}>Continuar curtindo</Text>
+            </TouchableOpacity>
+          </Animated.View>
+        </Animated.View>
+      </Modal>
+
+      {/* ── My Status Modal ── */}
+      <Modal visible={showStatusModal} transparent animationType="slide">
+        <TouchableOpacity
+          style={styles.statusOverlay}
+          activeOpacity={1}
+          onPress={() => setShowStatusModal(false)}
+        >
+          <TouchableOpacity activeOpacity={1} style={styles.statusSheet}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.statusSheetTitle}>Meu Status</Text>
+            <Text style={styles.statusSheetSub}>
+              Aparece no seu card por 24 horas.
+            </Text>
+
+            {STATUS_OPTIONS.map((opt) => (
+              <TouchableOpacity
+                key={opt.value}
+                style={[styles.statusOption, myStatus === opt.value && styles.statusOptionActive]}
+                onPress={() => handleSetStatus(opt.value)}
+                disabled={settingStatus}
+              >
+                <Text style={styles.statusOptionLabel}>{opt.label}</Text>
+                <Text style={styles.statusOptionDesc}>{opt.desc}</Text>
+              </TouchableOpacity>
+            ))}
+
+            {myStatus && (
+              <TouchableOpacity
+                style={styles.clearBtn}
+                onPress={() => handleSetStatus(null)}
+                disabled={settingStatus}
+              >
+                <Text style={styles.clearBtnText}>Limpar status</Text>
+              </TouchableOpacity>
+            )}
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
+    </View>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+//  STYLES
+// ─────────────────────────────────────────────────────────────
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: COLORS.background },
+  centerFull: {
+    flex: 1, justifyContent: "center", alignItems: "center",
+    padding: 24, backgroundColor: COLORS.background,
+  },
+  loadingText: {
+    color: COLORS.textSecondary, fontSize: 14, marginTop: 12, letterSpacing: 0.5,
+  },
+
+  // ── Header ──────────────────────────────────────────────────
+  headerOuter: {
+    backgroundColor: COLORS.surface,
+    borderBottomWidth: 1, borderBottomColor: COLORS.border,
+    alignItems: "center",
+  },
+  header: {
+    width: "100%", maxWidth: 480,
+    flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+    paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12,
+  },
+  headerTitle: { fontSize: 24, fontWeight: "800", color: COLORS.text, marginBottom: 2 },
+  headerStatusSub: { fontSize: 11, color: COLORS.primary, fontWeight: "600" },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  statusBtn: {
+    borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: 20, paddingHorizontal: 12, paddingVertical: 6,
+  },
+  statusBtnActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primaryGlow },
+  statusBtnText: { fontSize: 12, color: COLORS.text, fontWeight: "500" },
+  filterToggle: {
+    width: 34, height: 34, borderRadius: 17,
+    backgroundColor: COLORS.background, borderWidth: 1, borderColor: COLORS.border,
+    justifyContent: "center", alignItems: "center",
+  },
+  filterToggleActive: { borderColor: COLORS.primary },
+  blindToggleActive: { borderColor: "#7C3AED", backgroundColor: "#1A1A2E" },
+  filterToggleText: { fontSize: 16, color: COLORS.textSecondary },
+
+  // Filters
+  filtersPanel: {
+    width: "100%", maxWidth: 480, paddingHorizontal: 16, paddingBottom: 14,
+  },
+  filterLabel: {
+    fontSize: 10, fontWeight: "700", color: COLORS.textSecondary,
+    textTransform: "uppercase", letterSpacing: 1, marginBottom: 6,
+  },
+  chip: {
+    borderWidth: 1, borderColor: COLORS.border, borderRadius: 18,
+    paddingHorizontal: 14, paddingVertical: 6, marginRight: 8,
+    backgroundColor: COLORS.surface,
+  },
+  chipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  chipText: { fontSize: 13, color: COLORS.text },
+  chipTextActive: { color: "#FFF", fontWeight: "600" },
+
+  // ── VIP Rail ────────────────────────────────────────────────
+  vipRail: {
+    backgroundColor: COLORS.surface,
+    borderBottomWidth: 1, borderBottomColor: COLORS.border,
+    paddingVertical: 10,
+  },
+  vipList: { paddingHorizontal: 16, gap: 14 },
+  vipCard: { alignItems: "center", width: 64 },
+  vipRingOuter: {
+    width: 60, height: 60,
+    justifyContent: "center", alignItems: "center",
+    position: "relative",
+  },
+  vipRingInner: {
+    position: "absolute",
+    width: 60, height: 60, borderRadius: 30,
+    borderWidth: 2.5,
+    borderColor: "#FFD700",
+    shadowColor: "#FFD700",
+    shadowOffset: { width: 0, height: 0 },
+    shadowRadius: 8,
+    shadowOpacity: 0.8,
+  },
+  vipAvatarWrapper: {
+    width: 52, height: 52, borderRadius: 26,
+    overflow: "hidden",
+    backgroundColor: COLORS.surface,
+    borderWidth: 2, borderColor: "#FFD70066",
+  },
+  vipAvatar: { width: "100%", height: "100%" },
+  vipAvatarEmpty: {
+    justifyContent: "center", alignItems: "center",
+    backgroundColor: COLORS.primaryDark,
+  },
+  vipAvatarLetter: { fontSize: 20, fontWeight: "800", color: "#FFF" },
+  vipStarBadge: {
+    position: "absolute", bottom: -2, right: -2,
+    backgroundColor: "#FFD700", borderRadius: 8,
+    width: 16, height: 16,
+    justifyContent: "center", alignItems: "center",
+  },
+  vipStarText: { fontSize: 9, color: "#000", fontWeight: "800" },
+  vipName: {
+    fontSize: 10, color: COLORS.text, marginTop: 4,
+    textAlign: "center", fontWeight: "600",
+  },
+  vipAuraLabel: {
+    fontSize: 9, color: "#FFD700", textAlign: "center",
+    fontWeight: "700",
+  },
+
+  // ── Stage (card area) ────────────────────────────────────────
+  stage: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
+
+  // ── Card por baixo (peek do próximo perfil) ─────────────────
+  // Alinhado com o CARD_W/CARD_H importado de SwipeCard.tsx
+  cardBehind: {
+    position: "absolute",
+    width:  CARD_W - 8,
+    height: CARD_H - 8,
+    borderRadius: SIZES.radius.xl,
+    overflow: "hidden",
+    backgroundColor: COLORS.surfaceHigh,
+    opacity: 0.55,
+    transform: [{ scale: 0.97 }],
+  },
+
+  // ── Action Row — botões com PressableScale ───────────────────
+  actionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 16,
+    paddingHorizontal: 24,
+    paddingTop: 16,
+    width: "100%",
+    maxWidth: 480,
+  },
+
+  // Pass ✕ — neon vermelho
+  passBtn: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: COLORS.surface,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 2,
+    borderColor: COLORS.error,
+    shadowColor: COLORS.error,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
+    elevation: 8,
+  },
+  passBtnIcon: {
+    fontSize: 22,
+    color: COLORS.error,
+    fontWeight: TYPOGRAPHY.weight.extraBold,
+  },
+
+  // Às Cegas 👁️ — roxo
+  blindBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: "#15152A",
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1.5,
+    borderColor: "#7C3AED",
+    shadowColor: "#7C3AED",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.55,
+    shadowRadius: 8,
+    elevation: 5,
+  },
+  blindBtnIcon: { fontSize: 16 },
+  blindBtnLabel: {
+    fontSize: 7,
+    color: "#A78BFA",
+    fontWeight: TYPOGRAPHY.weight.bold,
+    marginTop: 1,
+  },
+
+  // Like ♥ — neon primária
+  likeBtn: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: COLORS.primary,
+    justifyContent: "center",
+    alignItems: "center",
+    shadowColor: COLORS.primary,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.65,
+    shadowRadius: 14,
+    elevation: 10,
+  },
+  likeBtnIcon: {
+    fontSize: 22,
+    color: "#FFF",
+    fontWeight: TYPOGRAPHY.weight.bold,
+  },
+
+  // ── Match Modal ──────────────────────────────────────────────
+  matchOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(8,4,12,0.97)",
+    justifyContent: "center", alignItems: "center",
+    paddingHorizontal: 32,
+  },
+  matchContent: {
+    alignItems: "center", width: "100%", maxWidth: 360,
+  },
+  matchAvatars: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 36,
+    gap: 0,
+  },
+  matchAvatar: {
+    width: 108, height: 108, borderRadius: 54,
+    borderWidth: 3, borderColor: COLORS.primary,
+    overflow: "hidden",
+    shadowColor: COLORS.primary, shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.7, shadowRadius: 16, elevation: 10,
+  },
+  matchAvatarLeft:  { marginRight: -16, zIndex: 2 },
+  matchAvatarRight: { marginLeft: -16,  zIndex: 1 },
+  matchAvatarImg:    { width: "100%", height: "100%" },
+  matchAvatarEmpty:  { justifyContent: "center", alignItems: "center", backgroundColor: COLORS.primaryDark },
+  matchAvatarLetter: { fontSize: 40, fontWeight: "800", color: "#FFF" },
+  matchHeartBadge: {
+    width: 36, height: 36, borderRadius: 18,
+    backgroundColor: COLORS.primary,
+    justifyContent: "center", alignItems: "center",
+    zIndex: 3,
+    shadowColor: COLORS.primary, shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 1, shadowRadius: 12, elevation: 12,
+  },
+  matchHeartIcon: { fontSize: 16, color: "#FFF", lineHeight: 19 },
+  matchEyebrow: {
+    fontSize: 11, fontWeight: "700", color: COLORS.primary,
+    letterSpacing: 3.5, marginBottom: 10, textTransform: "uppercase",
+  },
+  matchTitle: {
+    fontSize: 52, fontWeight: "900", color: "#FFF",
+    letterSpacing: -1.5, marginBottom: 14,
+    textShadowColor: COLORS.primary,
+    textShadowOffset: { width: 0, height: 0 },
+    textShadowRadius: 28,
+  },
+  matchSub: {
+    fontSize: 16, color: "rgba(255,255,255,0.72)",
+    textAlign: "center", lineHeight: 24, marginBottom: 36,
+  },
+  matchName: { color: "#FFF", fontWeight: "700" },
+  matchChatBtn: {
+    width: "100%", backgroundColor: COLORS.primary,
+    borderRadius: SIZES.radius.xl, height: SIZES.component.buttonLg,
+    alignItems: "center", justifyContent: "center", marginBottom: 14,
+    shadowColor: COLORS.primary, shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.55, shadowRadius: 16, elevation: 10,
+  },
+  matchChatBtnText: { fontSize: 17, fontWeight: "700", color: "#FFF", letterSpacing: 0.2 },
+  matchSkipBtn: { paddingVertical: 12 },
+  matchSkipText: { fontSize: 14, color: "rgba(255,255,255,0.38)", fontWeight: "500" },
+
+  // ── Status modal ─────────────────────────────────────────────
+  statusOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.6)", justifyContent: "flex-end" },
+  statusSheet: {
+    backgroundColor: COLORS.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    paddingHorizontal: 24, paddingBottom: 40, paddingTop: 12,
+    borderTopWidth: 1, borderTopColor: COLORS.border,
+  },
+  sheetHandle: {
+    width: 40, height: 4, borderRadius: 2,
+    backgroundColor: COLORS.border, alignSelf: "center", marginBottom: 20,
+  },
+  statusSheetTitle: { fontSize: 20, fontWeight: "800", color: COLORS.text, marginBottom: 4 },
+  statusSheetSub: { fontSize: 13, color: COLORS.textSecondary, marginBottom: 20, lineHeight: 20 },
+  statusOption: {
+    borderWidth: 1, borderColor: COLORS.border, borderRadius: 16,
+    padding: 16, marginBottom: 10, backgroundColor: COLORS.background,
+  },
+  statusOptionActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primaryGlow },
+  statusOptionLabel: { fontSize: 15, fontWeight: "700", color: COLORS.text },
+  statusOptionDesc: { fontSize: 13, color: COLORS.textSecondary, marginTop: 3 },
+  clearBtn: { alignItems: "center", marginTop: 8, padding: 12 },
+  clearBtnText: { fontSize: 14, color: COLORS.error, fontWeight: "600" },
+
+  // ── Empty ────────────────────────────────────────────────────
+  emptyTitle: {
+    fontSize: 20, fontWeight: "800", color: COLORS.text,
+    marginTop: 20, letterSpacing: -0.3,
+  },
+  emptyText: {
+    fontSize: 14, color: COLORS.textSecondary,
+    textAlign: "center", marginTop: 8, lineHeight: 21,
+  },
+  // Ghost button — só contorno, sem fill
+  refreshBtn: {
+    borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: 22, paddingHorizontal: 28,
+    paddingVertical: 11, marginTop: 20,
+  },
+  refreshText: { color: COLORS.textSecondary, fontWeight: "600", fontSize: 14 },
+});
