@@ -97,6 +97,16 @@ function RootNavigator() {
     return () => { supabase.removeChannel(channel); };
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ── Listener de PASSWORD_RECOVERY (link de reset de senha) ──
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") {
+        router.replace("/reset-password");
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── Routing ─────────────────────────────────────────────────
   useEffect(() => {
     if (loading) return;
@@ -104,21 +114,23 @@ function RootNavigator() {
     const inAuthGroup    = segments[0] === "(auth)";
     const inOnboarding   = segments[0] === "onboarding";
     const inVerification = segments[0] === "verification";
+    const inResetPass    = segments[0] === "reset-password";
 
     if (!session) {
-      // Não logado → vai pra login
-      if (!inAuthGroup) {
+      // Não logado → login
+      // Permite reset-password pois o evento PASSWORD_RECOVERY chega com sessão temporária
+      if (!inAuthGroup && !inResetPass) {
         router.replace("/(auth)/login");
       }
     } else if (!profile) {
       // Logado mas sem perfil → onboarding
-      // Não interrompe o onboarding nem a verificação (race condition na navegação)
-      if (!inAuthGroup && !inOnboarding && !inVerification) {
+      // Não interrompe rotas que gerenciam o próprio fluxo de saída
+      if (!inAuthGroup && !inOnboarding && !inVerification && !inResetPass) {
         router.replace("/onboarding");
       }
     } else {
       // Logado e com perfil → sai das telas de auth
-      // Não redireciona de onboarding/verification: eles gerenciam o próprio fluxo de saída
+      // Não redireciona de onboarding/verification/reset-password (gerenciam própria saída)
       if (inAuthGroup) {
         router.replace("/(tabs)");
       }

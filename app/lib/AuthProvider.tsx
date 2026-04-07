@@ -31,21 +31,22 @@ export type UserProfile = {
   prompt2_answer: string | null;
   profile_completion: number;
   is_admin: boolean;
-  // fields added in migration 034
   orientation: string[];
   show_gender: boolean;
   neighborhood: string | null;
 };
 
 type AuthState = {
-  session: Session | null;
-  user: User | null;
-  profile: UserProfile | null;
-  loading: boolean;
-  signUp: (email: string, password: string) => Promise<{ error: string | null }>;
-  signIn: (email: string, password: string) => Promise<{ error: string | null }>;
-  signOut: () => Promise<void>;
-  refreshProfile: () => Promise<void>;
+  session:              Session | null;
+  user:                 User | null;
+  profile:              UserProfile | null;
+  loading:              boolean;
+  signUp:               (email: string, password: string, redirectTo?: string) => Promise<{ error: string | null }>;
+  signIn:               (email: string, password: string) => Promise<{ error: string | null }>;
+  signOut:              () => Promise<void>;
+  refreshProfile:       () => Promise<void>;
+  sendPasswordReset:    (email: string, redirectTo?: string) => Promise<{ error: string | null }>;
+  resendConfirmation:   (email: string, redirectTo?: string) => Promise<{ error: string | null }>;
 };
 
 const AuthContext = createContext<AuthState>({} as AuthState);
@@ -56,12 +57,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   async function fetchProfile(userId: string) {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("users")
       .select("*")
       .eq("id", userId)
       .single();
-    setProfile(data);
+    // PGRST116 = "no rows" — usuário autenticado mas sem perfil ainda (onboarding)
+    if (error && error.code !== "PGRST116") {
+      console.error("fetchProfile error:", error.message);
+    }
+    setProfile(data ?? null);
   }
 
   async function refreshProfile() {
@@ -71,14 +76,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    let mounted = true;
+
+    // ── Sessão inicial ────────────────────────────────────────────
+    // CRÍTICO: awaita fetchProfile antes de desligar o loading.
+    // Sem isso, o routing dispara com profile=null e causa redirect
+    // errado para /onboarding mesmo para usuários já cadastrados.
+    supabase.auth.getSession().then(async ({ data: { session } }) => {
+      if (!mounted) return;
       setSession(session);
       if (session?.user) {
-        fetchProfile(session.user.id);
+        await fetchProfile(session.user.id);
       }
-      setLoading(false);
+      if (mounted) setLoading(false);
     });
 
+    // ── Listener de mudanças de auth ──────────────────────────────
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (_event, session) => {
         setSession(session);
@@ -90,11 +103,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
-    return () => subscription.unsubscribe();
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
-  const signUp = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signUp({ email, password });
+  const signUp = async (email: string, password: string, redirectTo?: string) => {
+    const { error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+    });
     return { error: error?.message ?? null };
   };
 
@@ -108,6 +128,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfile(null);
   };
 
+  const sendPasswordReset = async (email: string, redirectTo?: string) => {
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo,
+    });
+    return { error: error?.message ?? null };
+  };
+
+  const resendConfirmation = async (email: string, redirectTo?: string) => {
+    const { error } = await supabase.auth.resend({
+      type: "signup",
+      email,
+      options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+    });
+    return { error: error?.message ?? null };
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -119,6 +155,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signIn,
         signOut,
         refreshProfile,
+        sendPasswordReset,
+        resendConfirmation,
       }}
     >
       {children}
