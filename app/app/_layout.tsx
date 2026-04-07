@@ -101,7 +101,9 @@ function RootNavigator() {
   useEffect(() => {
     if (loading) return;
 
-    const inAuthGroup = segments[0] === "(auth)";
+    const inAuthGroup    = segments[0] === "(auth)";
+    const inOnboarding   = segments[0] === "onboarding";
+    const inVerification = segments[0] === "verification";
 
     if (!session) {
       // Não logado → vai pra login
@@ -109,13 +111,15 @@ function RootNavigator() {
         router.replace("/(auth)/login");
       }
     } else if (!profile) {
-      // Logado mas sem perfil → vai pro onboarding
-      if (segments[0] !== "onboarding") {
+      // Logado mas sem perfil → onboarding
+      // Não interrompe o onboarding nem a verificação (race condition na navegação)
+      if (!inAuthGroup && !inOnboarding && !inVerification) {
         router.replace("/onboarding");
       }
     } else {
-      // Logado e com perfil → vai pra home
-      if (inAuthGroup || segments[0] === "onboarding") {
+      // Logado e com perfil → sai das telas de auth
+      // Não redireciona de onboarding/verification: eles gerenciam o próprio fluxo de saída
+      if (inAuthGroup) {
         router.replace("/(tabs)");
       }
     }

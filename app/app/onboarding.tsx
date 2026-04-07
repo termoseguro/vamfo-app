@@ -583,7 +583,8 @@ export default function Onboarding() {
     lightImpact();
     if (step === 4) {
       // Salva perfil ao avançar do step 4 → 5 (fotos)
-      handleSaveProfile().then(() => {
+      handleSaveProfile().then((ok) => {
+        if (!ok) return; // Não avança se falhou
         setDirection("forward");
         setStep(5);
       });
@@ -605,12 +606,13 @@ export default function Onboarding() {
   }
 
   // ── Save perfil (step 4 → 5) ─────────────────────────────────
-  async function handleSaveProfile() {
-    if (!user) return;
+  async function handleSaveProfile(): Promise<boolean> {
+    if (!user) return false;
     setSaving(true);
-    await supabase.from("users").upsert(
+    const { error } = await supabase.from("users").upsert(
       {
         id:          user.id,
+        email:       user.email,
         name:        name.trim(),
         birthday,
         gender,
@@ -620,15 +622,19 @@ export default function Onboarding() {
       },
       { onConflict: "id" }
     );
+    if (error) {
+      setSaving(false);
+      Alert.alert("Erro ao salvar perfil", "Verifique sua conexão e tente novamente.");
+      return false;
+    }
     await refreshProfile();
     setSaving(false);
+    return true;
   }
 
   // ── Finalizar fluxo (step 5) ──────────────────────────────────
   async function handleFinish() {
-    setSaving(true);
-    await refreshProfile();
-    setSaving(false);
+    // Fotos foram salvas em tempo real. Perfil já foi salvo no step 4.
     router.replace("/verification");
   }
 
@@ -706,12 +712,12 @@ export default function Onboarding() {
       {/* ── Footer: botão CTA ── */}
       <View style={[s.footer, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
         <TouchableOpacity
-          style={[s.cta, (!canContinue() || saving) && s.ctaDisabled]}
+          style={[s.cta, (!canContinue() || (saving && step < 5)) && s.ctaDisabled]}
           onPress={goNext}
-          disabled={!canContinue() || saving}
+          disabled={!canContinue() || (saving && step < 5)}
           activeOpacity={0.85}
         >
-          {saving ? (
+          {saving && step === 4 ? (
             <ActivityIndicator color="#FFF" size="small" />
           ) : (
             <Text style={s.ctaText}>
