@@ -118,20 +118,21 @@ function RootNavigator() {
 
     if (!session) {
       // Não logado → login
-      // Permite reset-password pois o evento PASSWORD_RECOVERY chega com sessão temporária
       if (!inAuthGroup && !inResetPass) {
         router.replace("/(auth)/login");
       }
     } else if (!profile) {
-      // Logado mas sem perfil → onboarding
-      // Não interrompe rotas que gerenciam o próprio fluxo de saída
-      if (!inAuthGroup && !inOnboarding && !inVerification && !inResetPass) {
+      // Logado mas SEM perfil → onboarding
+      // BUG ANTERIOR: !inAuthGroup impedia o redirect quando o usuário
+      // estava na tela de login após fazer sign in (ficava preso).
+      // CORRETO: redirecionar para onboarding de QUALQUER rota,
+      // exceto das que gerenciam o próprio fluxo de saída.
+      if (!inOnboarding && !inVerification && !inResetPass) {
         router.replace("/onboarding");
       }
     } else {
-      // Logado e com perfil → sai das telas de auth
-      // Não redireciona de onboarding/verification/reset-password (gerenciam própria saída)
-      if (inAuthGroup) {
+      // Logado e COM perfil → sai de qualquer tela de auth/onboarding
+      if (inAuthGroup || inOnboarding) {
         router.replace("/(tabs)");
       }
     }

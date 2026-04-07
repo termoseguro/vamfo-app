@@ -57,13 +57,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   async function fetchProfile(userId: string) {
+    // maybeSingle() retorna null (sem erro, sem 406) quando não há linha.
+    // single() lança PGRST116/406 quando 0 rows — causava ruído nos logs
+    // e confusão no diagnóstico.
     const { data, error } = await supabase
       .from("users")
       .select("*")
       .eq("id", userId)
-      .single();
-    // PGRST116 = "no rows" — usuário autenticado mas sem perfil ainda (onboarding)
-    if (error && error.code !== "PGRST116") {
+      .maybeSingle();
+    if (error) {
       console.error("fetchProfile error:", error.message);
     }
     setProfile(data ?? null);
