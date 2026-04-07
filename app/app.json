@@ -39,6 +39,19 @@
       "expo-web-browser",
       "@react-native-community/datetimepicker",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Para você adicionar suas fotos de perfil.",
+          "cameraPermission": "Para verificar sua identidade com uma selfie."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Para verificar sua identidade com uma selfie."
+        }
+      ],
+      [
         "expo-notifications",
         {
           "icon": "./assets/icon.png",

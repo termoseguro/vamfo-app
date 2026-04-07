@@ -27,16 +27,19 @@ import { useAuth } from "../../lib/AuthProvider";
 import { supabase } from "../../lib/supabase";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
 
+const EMAIL_NOT_CONFIRMED = "EMAIL_NOT_CONFIRMED";
+
 WebBrowser.maybeCompleteAuthSession();
 
 type View = "login" | "forgot" | "forgot_sent";
 
 // ── Tradução de erros do Supabase ─────────────────────────────
+// Retorna string de mensagem OU o sentinel EMAIL_NOT_CONFIRMED
 function mapError(msg: string): string {
   if (msg.includes("Invalid login credentials"))
     return "Email ou senha incorretos. Verifique e tente novamente.";
   if (msg.includes("Email not confirmed"))
-    return "Você ainda não confirmou seu email. Verifique sua caixa de entrada.";
+    return EMAIL_NOT_CONFIRMED; // tratado de forma especial na UI
   if (msg.includes("rate limit") || msg.includes("too many") || msg.includes("over_email_send_rate_limit"))
     return "Muitas tentativas. Aguarde alguns minutos e tente novamente.";
   if (msg.includes("For security purposes"))
@@ -54,11 +57,44 @@ function isValidEmail(email: string) {
 }
 
 // ── Componente de caixa de erro ───────────────────────────────
-function ErrorBox({ message }: { message: string }) {
+function ErrorBox({
+  message,
+  onResend,
+  resending,
+  resendDone,
+}: {
+  message: string;
+  onResend?: () => void;
+  resending?: boolean;
+  resendDone?: boolean;
+}) {
   if (!message) return null;
+
+  const isUnconfirmed = message === EMAIL_NOT_CONFIRMED;
+
   return (
     <View style={s.errorBox}>
-      <Text style={s.errorText}>{message}</Text>
+      <Text style={s.errorText}>
+        {isUnconfirmed
+          ? "Você ainda não confirmou seu email. Verifique sua caixa de entrada."
+          : message}
+      </Text>
+      {isUnconfirmed && onResend && (
+        resendDone ? (
+          <Text style={s.resendDone}>✓ Email de confirmação reenviado!</Text>
+        ) : (
+          <TouchableOpacity
+            style={s.resendBtn}
+            onPress={onResend}
+            disabled={resending}
+          >
+            {resending
+              ? <ActivityIndicator color={COLORS.primary} size="small" />
+              : <Text style={s.resendText}>Reenviar email de confirmação</Text>
+            }
+          </TouchableOpacity>
+        )
+      )}
     </View>
   );
 }
@@ -105,18 +141,20 @@ function Input({
 
 // ─────────────────────────────────────────────────────────────
 export default function Login() {
-  const { signIn, sendPasswordReset } = useAuth();
+  const { signIn, sendPasswordReset, resendConfirmation } = useAuth();
   const router = useRouter();
 
-  const [view,      setView]      = useState<View>("login");
-  const [email,     setEmail]     = useState("");
-  const [password,  setPassword]  = useState("");
-  const [showPass,  setShowPass]  = useState(false);
-  const [loading,   setLoading]   = useState(false);
-  const [error,     setError]     = useState("");
+  const [view,        setView]        = useState<View>("login");
+  const [email,       setEmail]       = useState("");
+  const [password,    setPassword]    = useState("");
+  const [showPass,    setShowPass]    = useState(false);
+  const [loading,     setLoading]     = useState(false);
+  const [error,       setError]       = useState("");
+  const [resending,   setResending]   = useState(false);
+  const [resendDone,  setResendDone]  = useState(false);
 
   // Limpa erro ao digitar
-  function clearError() { if (error) setError(""); }
+  function clearError() { if (error) setError(""); setResendDone(false); }
 
   // ── URL de redirect (Supabase precisa ter essa URL no dashboard) ──
   function getRedirectUrl() {
@@ -143,6 +181,20 @@ export default function Login() {
       setError("Sem conexão com a internet. Verifique sua rede.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  // ── Reenviar confirmação ──────────────────────────────────────
+  async function handleResend() {
+    if (!email) return;
+    setResending(true);
+    try {
+      await resendConfirmation(email.trim(), getRedirectUrl());
+      setResendDone(true);
+    } catch {
+      // falha silenciosa — não expor detalhes de segurança
+    } finally {
+      setResending(false);
     }
   }
 
@@ -300,7 +352,12 @@ export default function Login() {
               <Text style={s.forgotText}>Esqueceu a senha?</Text>
             </TouchableOpacity>
 
-            <ErrorBox message={error} />
+            <ErrorBox
+              message={error}
+              onResend={handleResend}
+              resending={resending}
+              resendDone={resendDone}
+            />
 
             <TouchableOpacity
               style={[s.btn, loading && s.btnDisabled]}
@@ -414,6 +471,25 @@ const s = StyleSheet.create({
     fontSize: SIZES.font.sm,
     color: COLORS.textSecondary,
     fontWeight: TYPOGRAPHY.weight.medium,
+  },
+
+  // Reenvio de confirmação
+  resendBtn: {
+    marginTop: 8,
+    paddingVertical: 6,
+    alignSelf: "flex-start",
+  },
+  resendText: {
+    color: COLORS.primary,
+    fontSize: SIZES.font.sm,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+    textDecorationLine: "underline",
+  },
+  resendDone: {
+    color: COLORS.success,
+    fontSize: SIZES.font.sm,
+    fontWeight: TYPOGRAPHY.weight.medium,
+    marginTop: 8,
   },
 
   // Esqueceu

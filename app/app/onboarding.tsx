@@ -314,35 +314,55 @@ function StepPhotos({
   }
 
   async function pickPhoto(position: number) {
-    try {
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      // "limited" = acesso parcial (iOS 14+) — ainda permite abrir a galeria
-      if (status !== "granted" && status !== "limited") {
-        Alert.alert(
-          "Permissão necessária",
-          "Para adicionar fotos, vá em Ajustes > VAMFO e permita o acesso à Fotos.",
-          [{ text: "OK" }]
-        );
-        return;
+    // ── Permissão ─────────────────────────────────────────────────
+    // CRÍTICO: No web (iOS Safari/Chrome), qualquer `await` antes de
+    // launchImageLibraryAsync quebra a cadeia de gesto do usuário e
+    // o Safari bloqueia o file picker silenciosamente.
+    // Solução: verificar permissão SOMENTE em nativo.
+    if (Platform.OS !== "web") {
+      try {
+        const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        // "limited" = acesso parcial (iOS 14+) — ainda permite abrir galeria
+        if (status !== "granted" && status !== "limited") {
+          Alert.alert(
+            "Permissão necessária",
+            "Para adicionar fotos, vá em Ajustes > VAMFO e permita o acesso à Fotos.",
+            [{ text: "OK" }]
+          );
+          return;
+        }
+      } catch {
+        // ignora — Expo Go pode não ter o módulo
       }
-    } catch {
-      // Expo Go ou web — segue em frente sem bloquear
     }
 
+    // ── Abre galeria ──────────────────────────────────────────────
+    // allowsEditing + aspect só funciona em nativo; no web é ignorado
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images"],
-      allowsEditing: true,
+      allowsEditing: Platform.OS !== "web",
       aspect: [4, 5],
       quality: 0.85,
     });
 
     if (result.canceled) return;
-    const uri = result.assets[0].uri;
+    const asset = result.assets[0];
+    const uri   = asset.uri;
 
     setUploading(position);
     try {
-      const response = await fetch(uri);
-      const blob     = await response.blob();
+      // ── Obter blob ────────────────────────────────────────────────
+      // No web iOS, `fetch(blobUri)` pode falhar em Safari.
+      // Se o ImagePicker retornou o File nativo, usamos diretamente.
+      let blob: Blob;
+      const webFile = (asset as any).file as File | undefined;
+      if (webFile) {
+        blob = webFile;
+      } else {
+        const response = await fetch(uri);
+        blob = await response.blob();
+      }
+
       const filePath = `${userId}/ob_photo_${position}_${Date.now()}.jpg`;
 
       // Remove foto antiga do storage se existia
