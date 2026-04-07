@@ -131,8 +131,11 @@ function RootNavigator() {
         router.replace("/onboarding");
       }
     } else {
-      // Logado e COM perfil → sai de qualquer tela de auth/onboarding
-      if (inAuthGroup || inOnboarding) {
+      // Logado e COM perfil → sai apenas das telas de auth
+      // Onboarding e verification gerenciam a própria saída via router.replace
+      // NÃO redirecionar de onboarding: o perfil é salvo no step 4 mas o
+      // fluxo continua no step 5 (fotos). Redirecionar aqui causaria saída prematura.
+      if (inAuthGroup) {
         router.replace("/(tabs)");
       }
     }

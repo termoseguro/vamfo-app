@@ -258,7 +258,7 @@ const radarStyles = StyleSheet.create({
 //  MAIN COMPONENT
 // ─────────────────────────────────────────────────────────────
 export default function APista() {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const router   = useRouter();
 
   const [profiles, setProfiles]         = useState<DiscoveryProfile[]>([]);
@@ -383,9 +383,10 @@ export default function APista() {
 
   useFocusEffect(
     useCallback(() => {
+      if (!profile?.is_verified) return;
       fetchProfiles();
       fetchVip();
-    }, [location, maxKm, availFilter])
+    }, [location, maxKm, availFilter, profile?.is_verified])
   );
 
   // ── Actions ─────────────────────────────────────────────────
@@ -457,11 +458,37 @@ export default function APista() {
   const current = profiles[currentIndex];
 
   // ── Loading ─────────────────────────────────────────────────
-  if (loading) {
+  if (loading && profile?.is_verified) {
     return (
       <View style={styles.centerFull}>
         <ActivityIndicator size="large" color={COLORS.primary} />
         <Text style={styles.loadingText}>Carregando a pista...</Text>
+      </View>
+    );
+  }
+
+  // ── Awaiting Verification ──────────────────────────────────
+  if (profile && !profile.is_verified) {
+    return (
+      <View style={styles.centerFull}>
+        <View style={styles.verifyIconCircle}>
+          <Text style={styles.verifyIcon}>⏳</Text>
+        </View>
+        <Text style={styles.verifyTitle}>Verificação em análise</Text>
+        <Text style={styles.verifyText}>
+          Sua conta está sendo verificada pela equipe VAMFO.{"\n"}
+          Você será notificado assim que for aprovado.
+        </Text>
+        <Text style={styles.verifySubtext}>
+          Enquanto isso, complete seu perfil na aba Eu{"\n"}para ter mais visibilidade quando for aprovado.
+        </Text>
+        <TouchableOpacity
+          style={styles.verifyProfileBtn}
+          onPress={() => router.push("/(tabs)/profile")}
+          activeOpacity={0.85}
+        >
+          <Text style={styles.verifyProfileBtnText}>Completar perfil</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -1034,6 +1061,36 @@ const styles = StyleSheet.create({
   statusOptionDesc: { fontSize: 13, color: COLORS.textSecondary, marginTop: 3 },
   clearBtn: { alignItems: "center", marginTop: 8, padding: 12 },
   clearBtnText: { fontSize: 14, color: COLORS.error, fontWeight: "600" },
+
+  // ── Verification Gate ─────────────────────────────────────────
+  verifyIconCircle: {
+    width: 80, height: 80, borderRadius: 40,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5, borderColor: COLORS.border,
+    justifyContent: "center", alignItems: "center",
+    marginBottom: 24,
+  },
+  verifyIcon: { fontSize: 32, lineHeight: 38 },
+  verifyTitle: {
+    fontSize: 22, fontWeight: "800", color: COLORS.text,
+    letterSpacing: -0.3, marginBottom: 12, textAlign: "center",
+  },
+  verifyText: {
+    fontSize: 15, color: COLORS.textSecondary,
+    textAlign: "center", lineHeight: 23, marginBottom: 16,
+  },
+  verifySubtext: {
+    fontSize: 13, color: COLORS.textDisabled,
+    textAlign: "center", lineHeight: 20, marginBottom: 24,
+  },
+  verifyProfileBtn: {
+    borderWidth: 1, borderColor: COLORS.primary,
+    borderRadius: 22, paddingHorizontal: 28, paddingVertical: 12,
+    backgroundColor: COLORS.primaryGlow,
+  },
+  verifyProfileBtnText: {
+    fontSize: 15, fontWeight: "700", color: COLORS.primary,
+  },
 
   // ── Empty ────────────────────────────────────────────────────
   emptyTitle: {

@@ -659,15 +659,19 @@ export default function Onboarding() {
       Alert.alert("Erro ao salvar perfil", error.message);
       return false;
     }
-    await refreshProfile();
+    // NÃO chamar refreshProfile() aqui.
+    // Se profile ficar não-nulo enquanto ainda estamos no onboarding,
+    // o _layout.tsx redirecionaria para /(tabs) antes de chegar no step 5.
     setSaving(false);
     return true;
   }
 
   // ── Finalizar fluxo (step 5) ──────────────────────────────────
   async function handleFinish() {
-    // Fotos foram salvas em tempo real. Perfil já foi salvo no step 4.
+    // Atualiza o contexto de perfil DEPOIS de navegar para não acionar
+    // o routing do layout enquanto ainda estamos no onboarding.
     router.replace("/verification");
+    refreshProfile(); // fire-and-forget: atualiza o contexto em background
   }
 
   // ── Render ───────────────────────────────────────────────────

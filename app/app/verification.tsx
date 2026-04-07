@@ -2,12 +2,12 @@
  * app/app/verification.tsx
  *
  * Verificação de Identidade — VAMFO
- * Clean & Trustworthy. Sem elementos gamer ou neon.
+ * OBRIGATÓRIA. Sem pular. O app só funciona após verificação.
  *
  * Fluxo:
- *  "camera"    → câmera dentro de um oval estático, desafio aleatório, botão "Capturar"
- *  "uploading" → botão passa a "Enviando para análise..." + ActivityIndicator
- *  "done"      → confirmação + CTA para entrar no app
+ *  "camera"    → câmera dentro de um oval, desafio aleatório, botão "Capturar"
+ *  "uploading" → "Enviando para análise..." + ActivityIndicator
+ *  "done"      → confirmação + CTA para entrar no app (aguardando aprovação)
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -21,6 +21,7 @@ import {
   Platform,
   Dimensions,
   ScrollView,
+  Linking as RNLinking,
 } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -35,7 +36,6 @@ try { Haptics = require("expo-haptics"); } catch (_) {}
 
 // ─── Constantes ───────────────────────────────────────────────
 const { width: W } = Dimensions.get("window");
-// Oval com proporção 3:4 — sóbrio, não exagerado
 const OVAL_W = Math.min(W - 80, 240);
 const OVAL_H = OVAL_W * 1.33;
 
@@ -49,19 +49,35 @@ const CHALLENGES = [
 
 type Step = "camera" | "uploading" | "done";
 
-// ─── Tela de câmera negada ────────────────────────────────────
-function PermissionDenied({ onSkip }: { onSkip: () => void }) {
+// ─── Tela de câmera negada (SEM skip — obrigatória) ──────────
+function PermissionDenied() {
   const insets = useSafeAreaInsets();
+
+  function openSettings() {
+    if (Platform.OS === "ios") {
+      RNLinking.openURL("app-settings:");
+    } else {
+      RNLinking.openSettings();
+    }
+  }
+
   return (
     <View style={[vs.root, vs.centered, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
       <Text style={vs.eyebrow}>CÂMERA NECESSÁRIA</Text>
-      <Text style={vs.mainTitle}>Acesso à câmera{"\n"}negado.</Text>
+      <Text style={vs.mainTitle}>Ative o acesso{"\n"}à câmera.</Text>
       <Text style={vs.subtitle}>
-        Ative o acesso à câmera nas configurações do dispositivo para continuar com a verificação.
+        A verificação é obrigatória para usar o VAMFO.{"\n"}
+        Isso garante que todos os perfis são de pessoas reais.
       </Text>
-      <TouchableOpacity style={vs.cta} onPress={onSkip} activeOpacity={0.85}>
-        <Text style={vs.ctaText}>Entrar sem verificar</Text>
-      </TouchableOpacity>
+      <Text style={vs.instructionText}>
+        Vá em Ajustes {">"} VAMFO {">"} Câmera e ative o acesso.{"\n"}
+        Depois volte aqui.
+      </Text>
+      {Platform.OS !== "web" && (
+        <TouchableOpacity style={vs.cta} onPress={openSettings} activeOpacity={0.85}>
+          <Text style={vs.ctaText}>Abrir Ajustes</Text>
+        </TouchableOpacity>
+      )}
     </View>
   );
 }
@@ -78,10 +94,11 @@ function DoneScreen({ onEnter }: { onEnter: () => void }) {
       <Text style={vs.mainTitle}>Foto{"\n"}recebida.</Text>
       <Text style={vs.subtitle}>
         Sua verificação está em análise.{"\n"}
-        Você já pode explorar o VAMFO enquanto isso.
+        Você será notificado assim que for aprovado.{"\n\n"}
+        Enquanto isso, complete seu perfil para ter mais visibilidade.
       </Text>
       <TouchableOpacity style={vs.cta} onPress={onEnter} activeOpacity={0.85}>
-        <Text style={vs.ctaText}>Entrar na Pista</Text>
+        <Text style={vs.ctaText}>Continuar</Text>
       </TouchableOpacity>
     </View>
   );
@@ -89,7 +106,7 @@ function DoneScreen({ onEnter }: { onEnter: () => void }) {
 
 // ─── Componente principal ─────────────────────────────────────
 export default function Verification() {
-  const { user }   = useAuth();
+  const { user, refreshProfile } = useAuth();
   const router     = useRouter();
   const insets     = useSafeAreaInsets();
   const cameraRef  = useRef<CameraView>(null);
@@ -100,7 +117,7 @@ export default function Verification() {
     () => CHALLENGES[Math.floor(Math.random() * CHALLENGES.length)]
   );
 
-  // Solicita permissão ao montar, se ainda não foi decidida
+  // Solicita permissão ao montar
   useEffect(() => {
     if (permission && !permission.granted && permission.canAskAgain) {
       requestPermission();
@@ -119,6 +136,7 @@ export default function Verification() {
       .maybeSingle()
       .then(({ data }) => {
         if (data?.status === "pending" || data?.status === "approved") {
+          refreshProfile();
           router.replace("/(tabs)");
         }
       });
@@ -129,7 +147,7 @@ export default function Verification() {
     if (!cameraRef.current || !user || step !== "camera") return;
 
     Haptics?.impactAsync("medium").catch(() => {});
-    setStep("uploading"); // ← botão muda para "Enviando..."
+    setStep("uploading");
 
     try {
       const photo = await cameraRef.current.takePictureAsync({
@@ -139,7 +157,6 @@ export default function Verification() {
 
       if (!photo?.uri) throw new Error("Falha ao capturar foto.");
 
-      // Upload para Supabase Storage
       const response = await fetch(photo.uri);
       const blob     = await response.blob();
       const filePath = `${user.id}/selfie_${Date.now()}.jpg`;
@@ -150,7 +167,6 @@ export default function Verification() {
 
       if (uploadErr) throw new Error(uploadErr.message);
 
-      // Registra pedido de verificação (status = 'pending' por padrão)
       const { error: insertErr } = await supabase
         .from("verification_requests")
         .insert({
@@ -172,12 +188,19 @@ export default function Verification() {
 
   // ── Câmera negada permanentemente ───────────────────────────
   if (permission && !permission.granted && !permission.canAskAgain) {
-    return <PermissionDenied onSkip={() => router.replace("/(tabs)")} />;
+    return <PermissionDenied />;
   }
 
   // ── Concluído ────────────────────────────────────────────────
   if (step === "done") {
-    return <DoneScreen onEnter={() => router.replace("/(tabs)")} />;
+    return (
+      <DoneScreen
+        onEnter={() => {
+          refreshProfile();
+          router.replace("/(tabs)");
+        }}
+      />
+    );
   }
 
   // ── Câmera / Uploading ────────────────────────────────────────
@@ -198,13 +221,13 @@ export default function Verification() {
         <Text style={vs.eyebrow}>VERIFICAÇÃO DE IDENTIDADE</Text>
         <Text style={vs.mainTitle}>Confirme que{"\n"}você é real.</Text>
         <Text style={vs.subtitle}>
-          Copie o gesto abaixo para confirmarmos que você é real.
+          A verificação é obrigatória. Assim garantimos{"\n"}que todos no VAMFO são pessoas reais.
         </Text>
 
         {/* ── Desafio ── */}
         <Text style={vs.challenge}>{challenge}</Text>
 
-        {/* ── Oval — câmera estática sem scan nem HUD ── */}
+        {/* ── Oval — câmera ── */}
         <View style={vs.ovalContainer}>
           {permission?.granted ? (
             <CameraView
@@ -213,7 +236,6 @@ export default function Verification() {
               facing="front"
             />
           ) : (
-            // Enquanto aguarda permissão
             <View style={[StyleSheet.absoluteFill, vs.ovalPlaceholder]}>
               <ActivityIndicator color={COLORS.textDisabled} />
             </View>
@@ -239,15 +261,11 @@ export default function Verification() {
           )}
         </TouchableOpacity>
 
-        {/* ── Skip ── */}
-        {!isUploading && (
-          <TouchableOpacity
-            style={vs.skipBtn}
-            onPress={() => router.replace("/(tabs)")}
-          >
-            <Text style={vs.skipText}>Verificar depois</Text>
-          </TouchableOpacity>
-        )}
+        {/* Informativo — sem opção de pular */}
+        <Text style={vs.infoText}>
+          Sua selfie será revisada pela equipe VAMFO.{"\n"}
+          Após aprovação, seu perfil aparecerá para outros usuários.
+        </Text>
       </ScrollView>
     </View>
   );
@@ -308,14 +326,14 @@ const vs = StyleSheet.create({
     marginBottom: 28,
   },
 
-  // Oval — borda simples, sem glow
+  // Oval
   ovalContainer: {
     width: OVAL_W,
     height: OVAL_H,
     borderRadius: OVAL_W / 2,
     overflow: "hidden",
     borderWidth: 2,
-    borderColor: COLORS.textSecondary,   // conforme spec: 2px textSecondary, sem neon
+    borderColor: COLORS.textSecondary,
     backgroundColor: COLORS.surface,
     marginBottom: 32,
   },
@@ -348,16 +366,30 @@ const vs = StyleSheet.create({
     letterSpacing: 0.2,
   },
 
-  // Skip
-  skipBtn: {
-    paddingVertical: 14,
-    paddingHorizontal: 24,
-    marginTop: 4,
-  },
-  skipText: {
-    fontSize: 13,
+  // Info text (substitui o skip)
+  infoText: {
+    fontSize: 12,
     color: COLORS.textDisabled,
     textAlign: "center",
+    lineHeight: 18,
+    marginTop: 16,
+    paddingHorizontal: SIZES.padding.md,
+  },
+
+  // Instruction text (permission denied)
+  instructionText: {
+    fontSize: 14,
+    color: COLORS.textSecondary,
+    textAlign: "center",
+    lineHeight: 22,
+    marginBottom: SIZES.padding.lg,
+    backgroundColor: COLORS.surface,
+    borderRadius: SIZES.radius.md,
+    paddingHorizontal: SIZES.padding.md,
+    paddingVertical: SIZES.padding.sm,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    overflow: "hidden",
   },
 
   // Done screen
