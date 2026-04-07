@@ -258,10 +258,12 @@ function StepOrientation({
 }
 
 // ─── Step 4: Interesse ────────────────────────────────────────
+// "other" no banco = "quero ver todos" (ver discovery: v_my_preference = 'other')
 const INTEREST_OPTIONS = [
-  { value: "female", label: "Mulheres" },
-  { value: "male",   label: "Homens" },
-  { value: "all",    label: "Todos" },
+  { value: "female",     label: "Mulheres" },
+  { value: "male",       label: "Homens" },
+  { value: "non_binary", label: "Não-binários" },
+  { value: "other",      label: "Todos" },
 ];
 
 function StepInterest({
