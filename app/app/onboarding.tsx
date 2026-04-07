@@ -638,10 +638,11 @@ export default function Onboarding() {
   async function handleSaveProfile(): Promise<boolean> {
     if (!user) return false;
     setSaving(true);
+    // IMPORTANTE: não enviar email (coluna não existe em public.users — fica em auth.users)
+    // Não enviar profile_completion (gerenciado por trigger do banco — retorna 400 se enviado)
     const { error } = await supabase.from("users").upsert(
       {
         id:          user.id,
-        email:       user.email,
         name:        name.trim(),
         birthday,
         gender,
@@ -653,7 +654,7 @@ export default function Onboarding() {
     );
     if (error) {
       setSaving(false);
-      Alert.alert("Erro ao salvar perfil", "Verifique sua conexão e tente novamente.");
+      Alert.alert("Erro ao salvar perfil", error.message);
       return false;
     }
     await refreshProfile();
