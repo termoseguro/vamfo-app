@@ -16,7 +16,9 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.vamfo.app",
       "infoPlist": {
-        "NSUserNotificationUsageDescription": "Receba alertas de matches, mensagens e O Trato."
+        "NSUserNotificationUsageDescription": "Receba alertas de matches, mensagens e O Trato.",
+        "NSPhotoLibraryUsageDescription": "Para você adicionar suas fotos de perfil.",
+        "NSCameraUsageDescription": "Para verificar sua identidade com uma selfie."
       }
     },
     "android": {

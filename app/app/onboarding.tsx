@@ -314,10 +314,19 @@ function StepPhotos({
   }
 
   async function pickPhoto(position: number) {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== "granted") {
-      Alert.alert("Permissão necessária", "Precisamos acessar sua galeria para adicionar fotos.");
-      return;
+    try {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      // "limited" = acesso parcial (iOS 14+) — ainda permite abrir a galeria
+      if (status !== "granted" && status !== "limited") {
+        Alert.alert(
+          "Permissão necessária",
+          "Para adicionar fotos, vá em Ajustes > VAMFO e permita o acesso à Fotos.",
+          [{ text: "OK" }]
+        );
+        return;
+      }
+    } catch {
+      // Expo Go ou web — segue em frente sem bloquear
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
