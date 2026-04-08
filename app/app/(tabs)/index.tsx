@@ -262,9 +262,8 @@ export default function APista() {
   const router   = useRouter();
 
   const [profiles, setProfiles]         = useState<DiscoveryProfile[]>([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
+  // currentIndex sempre 0 — advance() faz splice do topo (Optimistic UI)
   const [loading, setLoading]           = useState(true);
-  const [acting, setActing]             = useState(false);
   const [matchModal, setMatchModal]     = useState<{ name: string; photoUrl: string | null; matchId: string } | null>(null);
   const [myPhotoUrl, setMyPhotoUrl]     = useState<string | null>(null);
 
@@ -333,19 +332,29 @@ export default function APista() {
   }, [matchModal]);
 
   // ── Fetch ───────────────────────────────────────────────────
-  async function fetchProfiles() {
-    setLoading(true);
+  const fetchingRef = useRef(false);
+
+  async function fetchProfiles(replace = false) {
+    if (fetchingRef.current) return;
+    fetchingRef.current = true;
+    if (replace) setLoading(true);
+
     const params: Record<string, any> = { p_limit: 20 };
     if (location) {
       params.p_lat    = location.lat;
       params.p_lng    = location.lng;
-      params.p_max_km = maxKm ?? 9999;
+      params.p_max_km = maxKm ?? 50;
     }
     if (availFilter) params.p_availability = availFilter;
 
     const { data, error } = await supabase.rpc("get_discovery_profiles", params);
 
-    if (error || !data) { setProfiles([]); setLoading(false); return; }
+    if (error || !data) {
+      if (replace) setProfiles([]);
+      setLoading(false);
+      fetchingRef.current = false;
+      return;
+    }
 
     const ids = data.map((p: any) => p.id);
     const { data: photos } = await supabase
@@ -358,9 +367,21 @@ export default function APista() {
       photoMap[p.user_id] = u.publicUrl;
     });
 
-    setProfiles(data.map((p: any) => ({ ...p, photo_url: photoMap[p.id] ?? null })));
-    setCurrentIndex(0);
+    const newProfiles = data.map((p: any) => ({ ...p, photo_url: photoMap[p.id] ?? null }));
+
+    if (replace) {
+      setProfiles(newProfiles);
+    } else {
+      // Append: adiciona ao final sem resetar a fila atual
+      setProfiles((prev) => {
+        const existingIds = new Set(prev.map((p: any) => p.id));
+        const fresh = newProfiles.filter((p: any) => !existingIds.has(p.id));
+        return [...prev, ...fresh];
+      });
+    }
+
     setLoading(false);
+    fetchingRef.current = false;
   }
 
   async function fetchVip() {
@@ -384,76 +405,50 @@ export default function APista() {
   useFocusEffect(
     useCallback(() => {
       if (!profile?.is_verified) return;
-      fetchProfiles();
+      fetchProfiles(true);
       fetchVip();
     }, [location, maxKm, availFilter, profile?.is_verified])
   );
 
   // ── Actions ─────────────────────────────────────────────────
   async function handleLike() {
-    const p = profiles[currentIndex];
-    if (!p || acting) return;
+    const p = profiles[0];
+    if (!p) return;
     impact("light");
-    setActing(true);
-    try {
-      const { data, error } = await supabase.rpc("like_user", {
-        p_liked_id: p.id,
-        p_blind: false,
-      });
-      if (error) {
-        console.error("like_user error:", error);
-        Alert.alert("Erro ao curtir", error.message);
-      }
-      if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
-    } catch (err) {
-      console.error("handleLike crash:", err);
-    } finally {
-      setActing(false);
-      advance();
-    }
+    // Optimistic UI: remove card imediatamente, grava em background
+    advance();
+    const { data, error } = await supabase.rpc("like_user", {
+      p_liked_id: p.id,
+      p_blind: false,
+    });
+    if (error) console.error("like_user error:", error);
+    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
   }
 
   async function handleBlindLike() {
-    const p = profiles[currentIndex];
-    if (!p || acting) return;
+    const p = profiles[0];
+    if (!p) return;
     impact("light");
-    setActing(true);
-    try {
-      const { data, error } = await supabase.rpc("like_user", {
-        p_liked_id: p.id,
-        p_blind: true,
-      });
-      if (error) {
-        console.error("like_user blind error:", error);
-        Alert.alert("Erro ao curtir", error.message);
-      }
-      if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
-    } catch (err) {
-      console.error("handleBlindLike crash:", err);
-    } finally {
-      setActing(false);
-      advance();
-    }
+    advance();
+    const { data, error } = await supabase.rpc("like_user", {
+      p_liked_id: p.id,
+      p_blind: true,
+    });
+    if (error) console.error("like_user blind error:", error);
+    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
   }
 
   async function handlePass() {
-    const p = profiles[currentIndex];
-    if (!p || acting) return;
+    const p = profiles[0];
+    if (!p) return;
     impact("light");
-    setActing(true);
-    try {
-      const { error } = await supabase.from("user_passes").insert({ passer_id: user!.id, passed_id: p.id });
-      if (error) console.error("handlePass error:", error);
-    } catch (err) {
-      console.error("handlePass crash:", err);
-    } finally {
-      setActing(false);
-      advance();
-    }
+    advance();
+    supabase.from("user_passes").insert({ passer_id: user!.id, passed_id: p.id })
+      .then(({ error }) => { if (error) console.error("handlePass error:", error); });
   }
 
   async function handlePiqueSurge() {
-    const p = profiles[currentIndex];
+    const p = profiles[0];
     if (!p) return;
     // Surge completo → envia pique com custo padrão (50 coins)
     const { data, error } = await supabase.rpc("send_pique", {
@@ -476,9 +471,11 @@ export default function APista() {
   }
 
   function advance() {
-    const next = currentIndex + 1;
-    setCurrentIndex(next);
-    if (next >= profiles.length - 3) fetchProfiles();
+    setProfiles((prev) => {
+      const next = prev.slice(1); // remove o card atual do topo
+      if (next.length <= 3) fetchProfiles();
+      return next;
+    });
   }
 
   async function handleSetStatus(status: string | null) {
@@ -489,7 +486,7 @@ export default function APista() {
     setShowStatusModal(false);
   }
 
-  const current = profiles[currentIndex];
+  const current = profiles[0];
 
   // ── Loading ─────────────────────────────────────────────────
   if (loading && profile?.is_verified) {
@@ -620,18 +617,18 @@ export default function APista() {
           <Text style={styles.emptyText}>
             O algoritmo está buscando novos{"\n"}perfis na sua região.
           </Text>
-          <TouchableOpacity style={styles.refreshBtn} onPress={fetchProfiles}>
+          <TouchableOpacity style={styles.refreshBtn} onPress={() => fetchProfiles(true)}>
             <Text style={styles.refreshText}>Tentar de novo</Text>
           </TouchableOpacity>
         </View>
       ) : (
         <View style={styles.stage}>
           {/* Card por baixo — peek do próximo perfil */}
-          {profiles[currentIndex + 1] && (
+          {profiles[1] && (
             <View style={styles.cardBehind}>
-              {profiles[currentIndex + 1].photo_url ? (
+              {profiles[1].photo_url ? (
                 <Image
-                  source={{ uri: profiles[currentIndex + 1].photo_url! }}
+                  source={{ uri: profiles[1].photo_url! }}
                   style={StyleSheet.absoluteFillObject}
                   resizeMode="cover"
                   blurRadius={2}
@@ -642,12 +639,13 @@ export default function APista() {
             </View>
           )}
 
-          {/* Card atual — swipeable */}
+          {/* Card atual — swipeable + tappable */}
           <SwipeCard
             key={current.id}
             profile={current}
             onLike={handleLike}
             onPass={handlePass}
+            onTap={() => router.push(`/user/${current.id}`)}
           />
 
           {/* ── Action Row — botões com física de pressão ── */}
@@ -656,7 +654,7 @@ export default function APista() {
             {/* Pass ✕ */}
             <PressableScale
               onPress={handlePass}
-              disabled={acting}
+              disabled={!current}
               style={styles.passBtn}
               scaleTo={0.86}
             >
@@ -666,7 +664,7 @@ export default function APista() {
             {/* Às Cegas */}
             <PressableScale
               onPress={handleBlindLike}
-              disabled={acting}
+              disabled={!current}
               style={styles.blindBtn}
               scaleTo={0.86}
             >
@@ -675,12 +673,12 @@ export default function APista() {
             </PressableScale>
 
             {/* Pique ⚡ — press-and-hold surge */}
-            <PiqueSurge onComplete={handlePiqueSurge} disabled={acting} />
+            <PiqueSurge onComplete={handlePiqueSurge} disabled={!current} />
 
             {/* Like ♥ */}
             <PressableScale
               onPress={handleLike}
-              disabled={acting}
+              disabled={!current}
               style={styles.likeBtn}
               scaleTo={0.86}
             >

@@ -142,11 +142,13 @@ export default function SwipeCard({
   profile,
   onLike,
   onPass,
+  onTap,
   globalBlind = false,
 }: {
   profile:     SwipeProfile;
   onLike:      () => void;
   onPass:      () => void;
+  onTap?:      () => void;
   globalBlind?: boolean;
 }) {
   // ── Shared values (UI thread) ─────────────────────────────
@@ -162,23 +164,44 @@ export default function SwipeCard({
   // Refs para manter callbacks sempre atualizadas (evita stale closure)
   const onLikeRef = useRef(onLike);
   const onPassRef = useRef(onPass);
+  const onTapRef  = useRef(onTap);
   onLikeRef.current = onLike;
   onPassRef.current = onPass;
+  onTapRef.current  = onTap;
+
+  // Rastreia se houve movimento real (distingue tap de swipe)
+  const didDrag = useRef(false);
 
   // ── PanResponder (JS thread → shared values) ──────────────
   const panResponder = useRef(
     PanResponder.create({
-      // Captura apenas arrastos horizontais
-      onStartShouldSetPanResponder:       () => false,
+      // Captura toque desde o início para detectar taps
+      onStartShouldSetPanResponder:       () => true,
       onMoveShouldSetPanResponder:        (_, g) => Math.abs(g.dx) > 6,
       onPanResponderTerminationRequest:   () => false,
 
+      onPanResponderGrant: () => {
+        didDrag.current = false;
+      },
+
       onPanResponderMove: (_, g) => {
-        translateX.value = g.dx;
-        translateY.value = g.dy * 0.22; // Y amortecido — mais realista
+        // Só começa a mover o card se houve arrasto real
+        if (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6) {
+          didDrag.current = true;
+        }
+        if (didDrag.current) {
+          translateX.value = g.dx;
+          translateY.value = g.dy * 0.22; // Y amortecido — mais realista
+        }
       },
 
       onPanResponderRelease: (_, g) => {
+        // Tap: sem arrasto significativo → abrir perfil
+        if (!didDrag.current) {
+          onTapRef.current?.();
+          return;
+        }
+
         const isSwipe =
           Math.abs(g.dx) > SWIPE_THRESHOLD ||
           Math.abs(g.vx) > SWIPE_VELOCITY;
@@ -186,8 +209,6 @@ export default function SwipeCard({
         if (isSwipe) {
           const dir = g.dx > 0 ? 1 : -1;
           // Chama callback na JS thread imediatamente (não via worklet)
-          // Antes: runOnJS dentro do completion callback do withTiming
-          // falhava silenciosamente no web (referência cruzada de threads)
           if (dir > 0) onLikeRef.current();
           else         onPassRef.current();
 
