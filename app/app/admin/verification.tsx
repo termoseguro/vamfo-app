@@ -202,17 +202,25 @@ export default function AdminVerification() {
   // ── Actions ─────────────────────────────────────────────────
 
   function handleApprove(req: VerificationRequest) {
-    Alert.alert(
-      "Verificar usuário",
-      `Confirmar ${req.user_name} como verificado(a)? O badge ✓ aparecerá no perfil.`,
-      [
-        { text: "Cancelar", style: "cancel" },
-        {
-          text: "Verificar",
-          onPress: () => doDecision(req.user_id, true, null),
-        },
-      ]
-    );
+    if (Platform.OS === "web") {
+      // Alert.alert com botões não funciona no web — callback nunca dispara
+      const ok = window.confirm(
+        `Confirmar ${req.user_name} como verificado(a)? O badge ✓ aparecerá no perfil.`
+      );
+      if (ok) doDecision(req.user_id, true, null);
+    } else {
+      Alert.alert(
+        "Verificar usuário",
+        `Confirmar ${req.user_name} como verificado(a)? O badge ✓ aparecerá no perfil.`,
+        [
+          { text: "Cancelar", style: "cancel" },
+          {
+            text: "Verificar",
+            onPress: () => doDecision(req.user_id, true, null),
+          },
+        ]
+      );
+    }
   }
 
   function handleReject(req: VerificationRequest) {
@@ -229,12 +237,18 @@ export default function AdminVerification() {
     setProcessing(null);
 
     if (error) {
+      console.error("admin_set_verification error:", error);
       const msgs: Record<string, string> = {
         unauthorized:        "Sem permissão de admin.",
         cannot_act_on_self:  "Você não pode agir sobre sua própria conta.",
         cannot_act_on_admin: "Não é possível agir sobre outro admin.",
       };
-      Alert.alert("Erro", msgs[error.message] ?? error.message);
+      const msg = msgs[error.message] ?? error.message;
+      if (Platform.OS === "web") {
+        window.alert(`Erro: ${msg}`);
+      } else {
+        Alert.alert("Erro", msg);
+      }
     } else {
       load(true);
     }

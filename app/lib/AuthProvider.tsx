@@ -94,11 +94,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     // ── Listener de mudanças de auth ──────────────────────────────
+    // CRÍTICO: setLoading(true) ANTES de setSession para bloquear
+    // o routing enquanto o perfil não carregou. Sem isso, o routing
+    // vê session + profile=null e redireciona para /onboarding.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (_event, session) => {
+        if (session?.user) setLoading(true);
         setSession(session);
         if (session?.user) {
-          fetchProfile(session.user.id);
+          fetchProfile(session.user.id).finally(() => {
+            if (mounted) setLoading(false);
+          });
         } else {
           setProfile(null);
         }
