@@ -24,7 +24,6 @@ import Animated, {
   useAnimatedStyle,
   withSpring,
   withTiming,
-  runOnJS,
   interpolate,
   Extrapolation,
 } from "react-native-reanimated";
@@ -160,6 +159,12 @@ export default function SwipeCard({
     : null;
   const isBlind  = !!profile.is_blind_mode || globalBlind;
 
+  // Refs para manter callbacks sempre atualizadas (evita stale closure)
+  const onLikeRef = useRef(onLike);
+  const onPassRef = useRef(onPass);
+  onLikeRef.current = onLike;
+  onPassRef.current = onPass;
+
   // ── PanResponder (JS thread → shared values) ──────────────
   const panResponder = useRef(
     PanResponder.create({
@@ -180,13 +185,14 @@ export default function SwipeCard({
 
         if (isSwipe) {
           const dir = g.dx > 0 ? 1 : -1;
-          const cb  = dir > 0 ? onLike : onPass;
-          // Voa para fora com timing (não spring — sem bounce no swipe)
-          translateX.value = withTiming(
-            dir * SCREEN_W * 1.6,
-            { duration: 260 },
-            (done) => { if (done) runOnJS(cb)(); }
-          );
+          // Chama callback na JS thread imediatamente (não via worklet)
+          // Antes: runOnJS dentro do completion callback do withTiming
+          // falhava silenciosamente no web (referência cruzada de threads)
+          if (dir > 0) onLikeRef.current();
+          else         onPassRef.current();
+
+          // Animação fly-off (puramente visual, sem callback)
+          translateX.value = withTiming(dir * SCREEN_W * 1.6, { duration: 260 });
           translateY.value = withTiming(g.dy, { duration: 260 });
         } else {
           // Spring-back com física: oscila levemente antes de parar

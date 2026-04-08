@@ -395,10 +395,22 @@ export default function APista() {
     if (!p || acting) return;
     impact("light");
     setActing(true);
-    const { data, error } = await supabase.rpc("like_user", { p_liked_id: p.id });
-    setActing(false);
-    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
-    advance();
+    try {
+      const { data, error } = await supabase.rpc("like_user", {
+        p_liked_id: p.id,
+        p_blind: false,
+      });
+      if (error) {
+        console.error("like_user error:", error);
+        Alert.alert("Erro ao curtir", error.message);
+      }
+      if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
+    } catch (err) {
+      console.error("handleLike crash:", err);
+    } finally {
+      setActing(false);
+      advance();
+    }
   }
 
   async function handleBlindLike() {
@@ -406,10 +418,22 @@ export default function APista() {
     if (!p || acting) return;
     impact("light");
     setActing(true);
-    const { data, error } = await supabase.rpc("like_user", { p_liked_id: p.id, p_blind: true });
-    setActing(false);
-    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
-    advance();
+    try {
+      const { data, error } = await supabase.rpc("like_user", {
+        p_liked_id: p.id,
+        p_blind: true,
+      });
+      if (error) {
+        console.error("like_user blind error:", error);
+        Alert.alert("Erro ao curtir", error.message);
+      }
+      if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
+    } catch (err) {
+      console.error("handleBlindLike crash:", err);
+    } finally {
+      setActing(false);
+      advance();
+    }
   }
 
   async function handlePass() {
@@ -417,9 +441,15 @@ export default function APista() {
     if (!p || acting) return;
     impact("light");
     setActing(true);
-    await supabase.from("user_passes").insert({ passer_id: user!.id, passed_id: p.id });
-    setActing(false);
-    advance();
+    try {
+      const { error } = await supabase.from("user_passes").insert({ passer_id: user!.id, passed_id: p.id });
+      if (error) console.error("handlePass error:", error);
+    } catch (err) {
+      console.error("handlePass crash:", err);
+    } finally {
+      setActing(false);
+      advance();
+    }
   }
 
   async function handlePiqueSurge() {
@@ -437,7 +467,11 @@ export default function APista() {
 
   async function handleVipLike(vip: VipProfile) {
     impact("light");
-    await supabase.rpc("like_user", { p_liked_id: vip.id });
+    const { error } = await supabase.rpc("like_user", {
+      p_liked_id: vip.id,
+      p_blind: false,
+    });
+    if (error) Alert.alert("Erro ao curtir", error.message);
     setVipProfiles((prev) => prev.filter((v) => v.id !== vip.id));
   }
 
