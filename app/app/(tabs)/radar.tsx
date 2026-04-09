@@ -132,8 +132,8 @@ export default function Radar() {
     setLoading(false);
   }
 
-  async function checkHotZone() {
-    const { status } = await Location.getForegroundPermissionsAsync();
+  async function requestLocationAndCheckHotZone() {
+    const { status } = await Location.requestForegroundPermissionsAsync();
     if (status !== "granted") return;
     try {
       const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
@@ -160,7 +160,7 @@ export default function Radar() {
     useCallback(() => {
       fetchCheckins();
       fetchCoins();
-      checkHotZone();
+      requestLocationAndCheckHotZone();
     }, [])
   );
 
@@ -220,6 +220,7 @@ export default function Radar() {
   }
 
   async function handleLike(checkin: Checkin) {
+    // 1. Registra o like no radar
     const { error } = await supabase.from("radar_likes").insert({
       liker_id: user!.id,
       liked_id: checkin.user_id,
@@ -236,7 +237,23 @@ export default function Radar() {
     }
 
     setLikedIds((prev) => new Set(prev).add(checkin.user_id));
-    Alert.alert("Like enviado!", `${checkin.user.name} vai saber que alguém a(o) curtiu.`);
+
+    // 2. Registra no sistema de matches (detecta mutualidade)
+    const { data: matchData, error: matchErr } = await supabase.rpc("like_user", {
+      p_liked_id: checkin.user_id,
+      p_blind: false,
+    });
+
+    if (matchErr) console.error("radar like_user error:", matchErr);
+
+    if (!matchErr && matchData?.is_match) {
+      Alert.alert(
+        "Deu VAMFO!",
+        `Você e ${checkin.user.name} se curtiram! Vá para Matches para conversar.`,
+      );
+    } else {
+      Alert.alert("Like enviado!", `${checkin.user.name} vai saber que alguém a(o) curtiu.`);
+    }
   }
 
   async function handleReveal(checkin: Checkin) {
@@ -286,11 +303,26 @@ export default function Radar() {
       return;
     }
 
+    setLikedIds((prev) => new Set(prev).add(checkin.user_id));
     fetchCoins();
-    Alert.alert(
-      "Perfil revelado!",
-      `${data.profile.name}${data.profile.city ? `, ${data.profile.city}` : ""}${data.profile.job_title ? ` - ${data.profile.job_title}` : ""}`,
-    );
+
+    // Registra no sistema de matches (detecta mutualidade)
+    const { data: matchData } = await supabase.rpc("like_user", {
+      p_liked_id: checkin.user_id,
+      p_blind: false,
+    });
+
+    if (matchData?.is_match) {
+      Alert.alert(
+        "Deu VAMFO!",
+        `Você e ${data.profile.name} se curtiram! Vá para Matches para conversar.`,
+      );
+    } else {
+      Alert.alert(
+        "Perfil revelado!",
+        `${data.profile.name}${data.profile.city ? `, ${data.profile.city}` : ""}${data.profile.job_title ? ` - ${data.profile.job_title}` : ""}`,
+      );
+    }
   }
 
   async function handleBoost(hours: number) {
