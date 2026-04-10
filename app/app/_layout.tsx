@@ -9,6 +9,9 @@ import {
   showLocalNotification,
 } from "../lib/notifications";
 import { supabase } from "../lib/supabase";
+// Import com side-effect: registra TaskManager.defineTask no boot.
+// Precisa rodar no top-level antes do app montar.
+import { startBackgroundLocation, stopBackgroundLocation } from "../lib/locationTracking";
 
 function RootNavigator() {
   const { session, profile, loading, user } = useAuth();
@@ -21,6 +24,20 @@ function RootNavigator() {
     registerForPushNotificationsAsync(user.id);
     return setupNotificationResponseHandler(router);
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Background location tracking (Radar de Cruzamento) ─────
+  // So inicia se: logado, perfil completo, perfil verificado, mobile.
+  // Para o tracker no logout.
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    if (!user || !profile?.is_verified) {
+      stopBackgroundLocation();
+      return;
+    }
+    startBackgroundLocation().catch((err) => {
+      console.error("[location] start failed:", err);
+    });
+  }, [user?.id, profile?.is_verified]);
 
   // ── Web: notificações locais via Realtime ────────────────────
   // No browser o Expo Push Token não funciona, então ouvimos

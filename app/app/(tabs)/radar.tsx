@@ -27,11 +27,14 @@ type CheckinUser = {
   job_title: string | null;
 };
 
+// Estrutura unificada: serve tanto para crossed_paths quanto para o
+// check-in proprio do usuario. user_id e o ID do "outro", id e estavel
+// para FlatList key, location_name traz o contexto (rua/distancia/local).
 type Checkin = {
   id: string;
   user_id: string;
   location_name: string;
-  expires_at: string;
+  expires_at: string; // crossed_at para crossings, expires_at para checkins
   user: CheckinUser;
   main_photo_url: string | null;
 };
@@ -43,6 +46,18 @@ function timeRemaining(expiresAt: string): string {
   const minutes = Math.floor((diff % 3600000) / 60000);
   if (hours > 0) return `${hours}h ${minutes}min`;
   return `${minutes}min`;
+}
+
+// Tempo relativo: "agora", "5min atras", "2h atras"
+function timeAgo(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  if (diff < 60_000)       return "agora há pouco";
+  const min = Math.floor(diff / 60_000);
+  if (min < 60)            return `${min}min atrás`;
+  const hours = Math.floor(min / 60);
+  if (hours < 24)          return `${hours}h atrás`;
+  const days = Math.floor(hours / 24);
+  return `${days}d atrás`;
 }
 
 export default function Radar() {
@@ -74,38 +89,42 @@ export default function Radar() {
     if (!user) { setLoading(false); return; }
     setLoading(true);
 
-    const { data, error } = await supabase
-      .from("live_checkins")
-      .select("id, user_id, location_name, expires_at, user:users(id, name, is_verified, aura_score, is_top_rated, city, job_title)")
-      .gt("expires_at", new Date().toISOString())
-      .order("created_at", { ascending: false });
+    // ── 1. Consome RPC get_crossed_paths (Radar de Cruzamento) ──
+    // Detecta usuarios que cruzaram fisicamente com o logado
+    // num raio de 250m nas ultimas 24h, via location_logs.
+    const { data: crossings, error: crossErr } = await supabase.rpc(
+      "get_crossed_paths",
+      { p_radius_m: 250, p_hours: 24, p_limit: 50 }
+    );
 
-    if (error || !data) {
+    if (crossErr) {
+      console.error("get_crossed_paths error:", crossErr);
+      setCheckins([]);
       setLoading(false);
       return;
     }
 
-    // Buscar fotos principais de todos os usuários
-    const userIds = data.map((c: any) => {
-      const u = Array.isArray(c.user) ? c.user[0] : c.user;
-      return u?.id;
-    }).filter(Boolean);
+    const crossedList: any[] = crossings ?? [];
+    const userIds = crossedList.map((c: any) => c.id).filter(Boolean);
 
-    const { data: photosData } = await supabase
-      .from("profile_photos")
-      .select("user_id, photo_path")
-      .in("user_id", userIds)
-      .eq("position", 1);
+    // ── 2. Busca fotos dos usuarios cruzados ──
+    let photoMap: Record<string, string> = {};
+    if (userIds.length > 0) {
+      const { data: photosData } = await supabase
+        .from("profile_photos")
+        .select("user_id, photo_path")
+        .in("user_id", userIds)
+        .eq("position", 1);
 
-    const photoMap: Record<string, string> = {};
-    photosData?.forEach((p: any) => {
-      const { data: urlData } = supabase.storage
-        .from("profile-photos")
-        .getPublicUrl(p.photo_path);
-      photoMap[p.user_id] = urlData.publicUrl;
-    });
+      photosData?.forEach((p: any) => {
+        const { data: urlData } = supabase.storage
+          .from("profile-photos")
+          .getPublicUrl(p.photo_path);
+        photoMap[p.user_id] = urlData.publicUrl;
+      });
+    }
 
-    // Buscar likes que já dei
+    // ── 3. Busca likes ja enviados (para mostrar "Curtido") ──
     const { data: myLikes } = await supabase
       .from("radar_likes")
       .select("liked_id")
@@ -113,21 +132,62 @@ export default function Radar() {
 
     setLikedIds(new Set(myLikes?.map((l: any) => l.liked_id) ?? []));
 
-    const parsed = data
-      .map((c: any) => {
-        const u = Array.isArray(c.user) ? c.user[0] : c.user;
-        return {
-          ...c,
-          user: u,
-          main_photo_url: photoMap[u?.id] ?? null,
-        };
-      })
-      .filter((c: any) => c.user?.is_verified);
+    // ── 4. Mapeia para a estrutura Checkin (mantem layout intacto) ──
+    // location_name vira contexto: "Cruzou perto · Xm · Yh atras"
+    // expires_at = crossed_at + 24h: o cruzamento "vive" 24h no radar,
+    // entao o filtro de interval e o timeRemaining funcionam naturalmente.
+    const parsed: Checkin[] = crossedList.map((c: any) => ({
+      id: `cross-${c.id}-${c.crossed_at}`, // chave estavel para FlatList
+      user_id: c.id,
+      location_name: `${c.distance_m}m de você · ${timeAgo(c.crossed_at)}`,
+      expires_at: new Date(
+        new Date(c.crossed_at).getTime() + 24 * 60 * 60 * 1000
+      ).toISOString(),
+      user: {
+        id: c.id,
+        name: c.name,
+        is_verified: !!c.is_verified,
+        aura_score: Number(c.aura_score ?? 0),
+        is_top_rated: !!c.is_top_rated,
+        city: c.city,
+        job_title: c.job_title,
+      },
+      main_photo_url: photoMap[c.id] ?? null,
+    }));
 
     setCheckins(parsed);
 
-    const mine = parsed.find((c: any) => c.user_id === user?.id);
-    setMyCheckin(mine ?? null);
+    // ── 5. Busca check-in manual ativo do proprio usuario (se houver) ──
+    // Mantido para o botao "Sair do Radar" / Boost continuar funcionando.
+    const { data: myCheckinRow } = await supabase
+      .from("live_checkins")
+      .select("id, user_id, location_name, expires_at")
+      .eq("user_id", user.id)
+      .gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (myCheckinRow) {
+      setMyCheckin({
+        id: myCheckinRow.id,
+        user_id: myCheckinRow.user_id,
+        location_name: myCheckinRow.location_name,
+        expires_at: myCheckinRow.expires_at,
+        user: {
+          id: user.id,
+          name: profile?.name ?? "Você",
+          is_verified: true,
+          aura_score: 0,
+          is_top_rated: false,
+          city: null,
+          job_title: null,
+        },
+        main_photo_url: null,
+      });
+    } else {
+      setMyCheckin(null);
+    }
 
     setLoading(false);
   }

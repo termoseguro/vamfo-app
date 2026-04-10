@@ -18,7 +18,11 @@
       "infoPlist": {
         "NSUserNotificationUsageDescription": "Receba alertas de matches, mensagens e O Trato.",
         "NSPhotoLibraryUsageDescription": "Para você adicionar suas fotos de perfil.",
-        "NSCameraUsageDescription": "Para verificar sua identidade com uma selfie."
+        "NSCameraUsageDescription": "Para verificar sua identidade com uma selfie.",
+        "NSLocationWhenInUseUsageDescription": "Mostramos pessoas próximas e o radar de cruzamento usando sua localização.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Para detectar quando você cruza com outras pessoas mesmo com o app fechado, precisamos da sua localização em segundo plano.",
+        "NSLocationAlwaysUsageDescription": "Para detectar quando você cruza com outras pessoas mesmo com o app fechado, precisamos da sua localização em segundo plano.",
+        "UIBackgroundModes": ["location", "fetch"]
       }
     },
     "android": {
@@ -28,7 +32,14 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "package": "com.vamfo.app"
+      "package": "com.vamfo.app",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png",
@@ -57,6 +68,16 @@
           "icon": "./assets/icon.png",
           "color": "#C2697A",
           "sounds": []
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Para detectar quando você cruza com outras pessoas mesmo com o app fechado, precisamos da sua localização em segundo plano.",
+          "locationWhenInUsePermission": "Mostramos pessoas próximas e o radar de cruzamento usando sua localização.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ]
     ]
