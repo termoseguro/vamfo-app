@@ -21,6 +21,7 @@ import {
   Easing,
   Platform,
   Alert,
+  TextInput,
 } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import * as Location from "expo-location";
@@ -283,6 +284,27 @@ export default function APista() {
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [settingStatus, setSettingStatus]     = useState(false);
 
+  // ── Premium Powers (Fase 4) ─────────────────────────────────
+  // Rewind: stack local dos ultimos 5 swipes para "voltar atras".
+  // Cada item guarda o perfil + o tipo (like/blind/pass) para sabermos
+  // o que desfazer caso o usuario peca undo. O servidor (undo_last_swipe)
+  // escolhe o registro mais recente, mas mantemos o snapshot do card
+  // pra re-injetar no topo da lista sem precisar refetch.
+  type SwipeHistoryEntry = { profile: DiscoveryProfile; action: "like" | "blind" | "pass" };
+  const [swipeHistory, setSwipeHistory] = useState<SwipeHistoryEntry[]>([]);
+  const REWIND_LIMIT = 5;
+
+  // Boost: estado local + animacao de pulso quando ativo
+  const [boostExpiresAt, setBoostExpiresAt] = useState<string | null>(null);
+  const [boostMinutesLeft, setBoostMinutesLeft] = useState<number>(0);
+  const boostPulse = useRef(new Animated.Value(1)).current;
+
+  // Passport: cidade ativa (label que vem do servidor)
+  const [passportLabel, setPassportLabel]       = useState<string | null>(null);
+  const [showPassportModal, setShowPassportModal] = useState(false);
+  const [passportSearch, setPassportSearch]     = useState("");
+  const [submittingPassport, setSubmittingPassport] = useState(false);
+
   // Match modal animation
   const matchScale = useRef(new Animated.Value(0.7)).current;
   const matchOp    = useRef(new Animated.Value(0)).current;
@@ -330,6 +352,59 @@ export default function APista() {
       matchOp.setValue(0);
     }
   }, [matchModal]);
+
+  // ── Boost/Passport: carrega estado atual do servidor ──────────
+  // Le boost_expires_at e passport_label da row em users.
+  // Refresha quando o usuario volta pra Pista (useFocusEffect).
+  async function loadPremiumState() {
+    if (!user) return;
+    const { data } = await supabase
+      .from("users")
+      .select("boost_expires_at, passport_label, passport_expires_at")
+      .eq("id", user.id)
+      .single();
+    setBoostExpiresAt(data?.boost_expires_at ?? null);
+    const passportActive =
+      data?.passport_expires_at && new Date(data.passport_expires_at) > new Date();
+    setPassportLabel(passportActive ? data?.passport_label ?? null : null);
+  }
+
+  useEffect(() => { loadPremiumState(); }, [user?.id]);
+
+  // ── Boost: tick que atualiza "minutos restantes" + para quando expira
+  useEffect(() => {
+    if (!boostExpiresAt) {
+      setBoostMinutesLeft(0);
+      return;
+    }
+    function tick() {
+      const diff = new Date(boostExpiresAt!).getTime() - Date.now();
+      if (diff <= 0) {
+        setBoostMinutesLeft(0);
+        setBoostExpiresAt(null);
+      } else {
+        setBoostMinutesLeft(Math.ceil(diff / 60000));
+      }
+    }
+    tick();
+    const interval = setInterval(tick, 30000);
+    return () => clearInterval(interval);
+  }, [boostExpiresAt]);
+
+  // ── Boost: pulso visual quando esta ativo (reusa Animated.Value)
+  useEffect(() => {
+    if (boostMinutesLeft > 0) {
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(boostPulse, { toValue: 1.12, duration: 700, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+          Animated.timing(boostPulse, { toValue: 1,    duration: 700, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        ])
+      ).start();
+    } else {
+      boostPulse.stopAnimation();
+      boostPulse.setValue(1);
+    }
+  }, [boostMinutesLeft]);
 
   // ── Fetch ───────────────────────────────────────────────────
   const fetchingRef = useRef(false);
@@ -407,14 +482,24 @@ export default function APista() {
       if (!profile?.is_verified) return;
       fetchProfiles(true);
       fetchVip();
+      loadPremiumState();
     }, [location, maxKm, availFilter, profile?.is_verified])
   );
 
   // ── Actions ─────────────────────────────────────────────────
+  // pushHistory: empilha o swipe (FIFO, max REWIND_LIMIT) para o Rewind
+  function pushHistory(profile: DiscoveryProfile, action: "like" | "blind" | "pass") {
+    setSwipeHistory((prev) => {
+      const next = [{ profile, action }, ...prev];
+      return next.slice(0, REWIND_LIMIT);
+    });
+  }
+
   async function handleLike() {
     const p = profiles[0];
     if (!p) return;
     impact("light");
+    pushHistory(p, "like");
     // Optimistic UI: remove card imediatamente, grava em background
     advance();
     const { data, error } = await supabase.rpc("like_user", {
@@ -429,6 +514,7 @@ export default function APista() {
     const p = profiles[0];
     if (!p) return;
     impact("light");
+    pushHistory(p, "blind");
     advance();
     const { data, error } = await supabase.rpc("like_user", {
       p_liked_id: p.id,
@@ -442,9 +528,137 @@ export default function APista() {
     const p = profiles[0];
     if (!p) return;
     impact("light");
+    pushHistory(p, "pass");
     advance();
     supabase.from("user_passes").insert({ passer_id: user!.id, passed_id: p.id })
       .then(({ error }) => { if (error) console.error("handlePass error:", error); });
+  }
+
+  // ── Rewind ───────────────────────────────────────────────────
+  // Desfaz o ultimo swipe: chama undo_last_swipe() (que cuida do delete
+  // server-side e do debit de coins), pop do stack local e prepend do
+  // perfil de volta ao topo da fila para o usuario re-decidir.
+  async function handleRewind() {
+    if (swipeHistory.length === 0) {
+      Alert.alert("Nada para desfazer", "Faça um swipe antes de tentar voltar.");
+      return;
+    }
+    impact("medium");
+    const { data, error } = await supabase.rpc("undo_last_swipe");
+    if (error) {
+      Alert.alert("Erro", error.message);
+      return;
+    }
+    if (!data?.success) {
+      if (data?.error === "insufficient_coins") {
+        router.push(`/paywall?reason=rewind&required=${data.required ?? 30}` as any);
+        return;
+      }
+      if (data?.error === "match_already_created") {
+        Alert.alert(
+          "Tarde demais",
+          "Esse like já virou um VAMFO! Você não pode desfazer um match — vá para a aba Matches para conversar."
+        );
+        return;
+      }
+      if (data?.error === "nothing_to_undo") {
+        Alert.alert("Nada para desfazer", "Seu histórico está vazio.");
+        return;
+      }
+      Alert.alert("Erro", data?.error ?? "Erro desconhecido.");
+      return;
+    }
+    // Sucesso: tira do stack local + recoloca o perfil no topo da fila
+    setSwipeHistory((prev) => prev.slice(1));
+    const restored = swipeHistory[0].profile;
+    setProfiles((prev) => {
+      // Evita duplicar caso o servidor ja tenha refetchado
+      if (prev.some((p) => p.id === restored.id)) return prev;
+      return [restored, ...prev];
+    });
+  }
+
+  // ── Boost ────────────────────────────────────────────────────
+  // 30 min de prioridade no topo do feed por 100 coins.
+  // Em caso de saldo insuficiente, redireciona para a Loja.
+  async function handleBoost() {
+    impact("medium");
+    const { data, error } = await supabase.rpc("activate_boost", { p_minutes: 30 });
+    if (error) {
+      Alert.alert("Erro", error.message);
+      return;
+    }
+    if (!data?.success) {
+      if (data?.error === "insufficient_coins") {
+        router.push(`/paywall?reason=boost&required=${data.required ?? 100}` as any);
+        return;
+      }
+      Alert.alert("Erro", data?.error ?? "Não foi possível ativar o Boost.");
+      return;
+    }
+    // Sucesso: dispara a animacao de pulso (via state que ja temos)
+    setBoostExpiresAt(data.expires_at);
+    Alert.alert("Boost ativado! ⚡", "Você está no topo do feed pelos próximos 30 minutos.");
+  }
+
+  // ── Passaporte ───────────────────────────────────────────────
+  // Geocoding via Expo Location (gratis). Se nao achar a cidade, avisa.
+  // 50 coins por 24h, debitado pela RPC set_passport.
+  async function handleSetPassport() {
+    const query = passportSearch.trim();
+    if (query.length < 2) {
+      Alert.alert("Atenção", "Digite uma cidade.");
+      return;
+    }
+    setSubmittingPassport(true);
+    try {
+      // Geocoding nativo do expo-location (Apple/Google/Nominatim conforme OS)
+      const results = await Location.geocodeAsync(query);
+      if (!results.length) {
+        Alert.alert("Cidade não encontrada", "Tente outro nome (ex: Rio de Janeiro, São Paulo).");
+        setSubmittingPassport(false);
+        return;
+      }
+      const { latitude, longitude } = results[0];
+      const { data, error } = await supabase.rpc("set_passport", {
+        p_lat:   latitude,
+        p_lng:   longitude,
+        p_label: query,
+        p_hours: 24,
+      });
+      if (error) {
+        Alert.alert("Erro", error.message);
+        setSubmittingPassport(false);
+        return;
+      }
+      if (!data?.success) {
+        if (data?.error === "insufficient_coins") {
+          setShowPassportModal(false);
+          router.push(`/paywall?reason=passport&required=${data.required ?? 50}` as any);
+          setSubmittingPassport(false);
+          return;
+        }
+        Alert.alert("Erro", data?.error ?? "Não foi possível ativar o Passaporte.");
+        setSubmittingPassport(false);
+        return;
+      }
+      setPassportLabel(query);
+      setPassportSearch("");
+      setShowPassportModal(false);
+      // Refetch usando a nova origem
+      fetchProfiles(true);
+      Alert.alert("Passaporte ativo! ✈️", `Mostrando pessoas em ${query} pelas próximas 24h.`);
+    } catch (e: any) {
+      Alert.alert("Erro", e?.message ?? "Falha ao buscar a cidade.");
+    } finally {
+      setSubmittingPassport(false);
+    }
+  }
+
+  async function handleClearPassport() {
+    await supabase.rpc("clear_passport");
+    setPassportLabel(null);
+    fetchProfiles(true);
   }
 
   async function handlePiqueSurge() {
@@ -540,6 +754,32 @@ export default function APista() {
             )}
           </View>
           <View style={styles.headerActions}>
+            {/* ── Boost ⚡ — pulsa quando ativo, abre alerta de ativacao quando off ── */}
+            <Animated.View style={{ transform: [{ scale: boostMinutesLeft > 0 ? boostPulse : 1 }] }}>
+              <TouchableOpacity
+                style={[styles.boostBtn, boostMinutesLeft > 0 && styles.boostBtnActive]}
+                onPress={() => {
+                  if (boostMinutesLeft > 0) {
+                    Alert.alert(
+                      "Boost ativo ⚡",
+                      `Você está no topo do feed por mais ${boostMinutesLeft} min.`
+                    );
+                  } else {
+                    Alert.alert(
+                      "Ativar Boost",
+                      "Apareça no topo do feed por 30 min. Custa 100 coins.",
+                      [
+                        { text: "Cancelar", style: "cancel" },
+                        { text: "Ativar",   onPress: handleBoost },
+                      ]
+                    );
+                  }
+                }}
+              >
+                <Text style={[styles.boostBtnIcon, boostMinutesLeft > 0 && styles.boostBtnIconActive]}>⚡</Text>
+              </TouchableOpacity>
+            </Animated.View>
+
             <TouchableOpacity
               style={[styles.statusBtn, myStatus && styles.statusBtnActive]}
               onPress={() => setShowStatusModal(true)}
@@ -589,6 +829,24 @@ export default function APista() {
                 </TouchableOpacity>
               ))}
             </ScrollView>
+
+            {/* ── Passaporte ✈️ — origem alternativa de busca ── */}
+            <Text style={[styles.filterLabel, { marginTop: 12 }]}>Localização</Text>
+            <View style={styles.passportRow}>
+              <TouchableOpacity
+                style={[styles.chip, passportLabel ? styles.chipActive : null]}
+                onPress={() => setShowPassportModal(true)}
+              >
+                <Text style={[styles.chipText, passportLabel ? styles.chipTextActive : null]}>
+                  {passportLabel ? `✈️ ${passportLabel}` : "✈️ Passaporte — outra cidade"}
+                </Text>
+              </TouchableOpacity>
+              {passportLabel && (
+                <TouchableOpacity onPress={handleClearPassport} style={styles.passportClearBtn}>
+                  <Text style={styles.passportClearText}>Limpar</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
         )}
       </View>
@@ -650,6 +908,16 @@ export default function APista() {
 
           {/* ── Action Row — botões com física de pressão ── */}
           <View style={styles.actionRow}>
+
+            {/* Rewind ↩ — desfaz o ultimo swipe */}
+            <PressableScale
+              onPress={handleRewind}
+              disabled={swipeHistory.length === 0}
+              style={[styles.rewindBtn, swipeHistory.length === 0 && styles.rewindBtnDisabled]}
+              scaleTo={0.86}
+            >
+              <Text style={[styles.rewindBtnIcon, swipeHistory.length === 0 && styles.rewindBtnIconDisabled]}>↩</Text>
+            </PressableScale>
 
             {/* Pass ✕ */}
             <PressableScale
@@ -787,6 +1055,55 @@ export default function APista() {
                 disabled={settingStatus}
               >
                 <Text style={styles.clearBtnText}>Limpar status</Text>
+              </TouchableOpacity>
+            )}
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
+      {/* ── Passaporte Modal ✈️ ─────────────────────────────── */}
+      <Modal visible={showPassportModal} transparent animationType="slide">
+        <TouchableOpacity
+          style={styles.statusOverlay}
+          activeOpacity={1}
+          onPress={() => setShowPassportModal(false)}
+        >
+          <TouchableOpacity activeOpacity={1} style={styles.statusSheet}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.statusSheetTitle}>Passaporte ✈️</Text>
+            <Text style={styles.statusSheetSub}>
+              Conheça pessoas em outra cidade por 24 horas. Custa 50 coins.
+            </Text>
+
+            <TextInput
+              style={styles.passportInput}
+              placeholder="Ex: Rio de Janeiro, Lisboa, Buenos Aires"
+              placeholderTextColor={COLORS.textDisabled}
+              value={passportSearch}
+              onChangeText={setPassportSearch}
+              autoFocus
+              maxLength={80}
+            />
+
+            <TouchableOpacity
+              style={[styles.passportSubmitBtn, submittingPassport && { opacity: 0.6 }]}
+              onPress={handleSetPassport}
+              disabled={submittingPassport}
+            >
+              <Text style={styles.passportSubmitText}>
+                {submittingPassport ? "Buscando cidade..." : "Ativar Passaporte (50 coins)"}
+              </Text>
+            </TouchableOpacity>
+
+            {passportLabel && (
+              <TouchableOpacity
+                style={styles.clearBtn}
+                onPress={() => {
+                  handleClearPassport();
+                  setShowPassportModal(false);
+                }}
+              >
+                <Text style={styles.clearBtnText}>Limpar passaporte atual</Text>
               </TouchableOpacity>
             )}
           </TouchableOpacity>
@@ -1140,4 +1457,79 @@ const styles = StyleSheet.create({
     paddingVertical: 11, marginTop: 20,
   },
   refreshText: { color: COLORS.textSecondary, fontWeight: "600", fontSize: 14 },
+
+  // ── Premium Powers (Fase 4) ─────────────────────────────────
+
+  // Boost ⚡ no header — discreto quando off, dourado pulsante quando on
+  boostBtn: {
+    width: 34, height: 34, borderRadius: 17,
+    backgroundColor: COLORS.background,
+    borderWidth: 1, borderColor: COLORS.border,
+    justifyContent: "center", alignItems: "center",
+  },
+  boostBtnActive: {
+    borderColor: "#FFD700",
+    backgroundColor: "rgba(255,215,0,0.12)",
+    shadowColor: "#FFD700",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.7,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  boostBtnIcon: { fontSize: 16, color: COLORS.textSecondary },
+  boostBtnIconActive: { color: "#FFD700" },
+
+  // Passaporte — chip + clear no painel de filtros
+  passportRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap" },
+  passportClearBtn: {
+    paddingHorizontal: 10, paddingVertical: 6, marginLeft: 4,
+  },
+  passportClearText: { fontSize: 12, color: COLORS.error, fontWeight: "600" },
+
+  // Passaporte — input dentro do bottom sheet
+  passportInput: {
+    borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: 14, paddingHorizontal: 16, paddingVertical: 14,
+    backgroundColor: COLORS.background,
+    color: COLORS.text, fontSize: 15,
+    marginBottom: 14,
+  },
+  passportSubmitBtn: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: "center",
+    shadowColor: COLORS.primary,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.5,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  passportSubmitText: {
+    color: "#FFF", fontSize: 15, fontWeight: "700", letterSpacing: 0.3,
+  },
+
+  // Rewind ↩ no action row — neon dourado, menor que pass/like
+  rewindBtn: {
+    width: 48, height: 48, borderRadius: 24,
+    backgroundColor: COLORS.surface,
+    justifyContent: "center", alignItems: "center",
+    borderWidth: 1.5, borderColor: "#FFD700",
+    shadowColor: "#FFD700",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.45,
+    shadowRadius: 8,
+    elevation: 5,
+  },
+  rewindBtnDisabled: {
+    borderColor: COLORS.border,
+    shadowOpacity: 0,
+    elevation: 0,
+  },
+  rewindBtnIcon: {
+    fontSize: 22,
+    color: "#FFD700",
+    fontWeight: TYPOGRAPHY.weight.bold,
+  },
+  rewindBtnIconDisabled: { color: COLORS.textDisabled },
 });

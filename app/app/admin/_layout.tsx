@@ -25,6 +25,7 @@ const NAV_ITEMS = [
   { label: "Verificações",   route: "/admin/verification", seg: "verification" },
   { label: "Segurança",      route: "/admin/security",     seg: "security"     },
   { label: "Economia",       route: "/admin/economia",     seg: "economia"     },
+  { label: "Precos",         route: "/admin/pricing",      seg: "pricing"      },
   { label: "ResenhIA",       route: "/admin/resenhia",     seg: "resenhia"     },
 ];
 

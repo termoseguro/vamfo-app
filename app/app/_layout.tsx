@@ -12,6 +12,7 @@ import { supabase } from "../lib/supabase";
 // Import com side-effect: registra TaskManager.defineTask no boot.
 // Precisa rodar no top-level antes do app montar.
 import { startBackgroundLocation, stopBackgroundLocation } from "../lib/locationTracking";
+import { initRevenueCat, logoutRevenueCat } from "../lib/revenuecat";
 
 function RootNavigator() {
   const { session, profile, loading, user } = useAuth();
@@ -24,6 +25,17 @@ function RootNavigator() {
     registerForPushNotificationsAsync(user.id);
     return setupNotificationResponseHandler(router);
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── RevenueCat: identifica o usuario no SDK (idempotente) ───
+  // No web vira no-op. No mobile, garante que toda compra seja
+  // associada ao UUID do Supabase, permitindo sync via RPC.
+  useEffect(() => {
+    if (user) {
+      initRevenueCat(user.id);
+    } else {
+      logoutRevenueCat();
+    }
+  }, [user?.id]);
 
   // ── Background location tracking (Radar de Cruzamento) ─────
   // So inicia se: logado, perfil completo, perfil verificado, mobile.
