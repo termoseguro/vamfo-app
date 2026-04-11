@@ -173,6 +173,23 @@ export default function ResenhIAScreen() {
   async function loadData() {
     setLoading(true);
 
+    // Defense-in-depth: cota + gating ANTES de qualquer coisa.
+    // Se a persona está bloqueada pelo plano, redireciona pro paywall
+    // sem mostrar nada da conversa. O backend (046) garante que o Edge
+    // Function também bloqueia, mas a UX tem que ser imediata.
+    const { data: quotaData } = await supabase.rpc("check_ai_quota", {
+      p_persona_id: personaId,
+    });
+
+    if (quotaData && quotaData.success === false && quotaData.error === "persona_locked") {
+      const tier = quotaData.required_tier ?? "super";
+      const slug = quotaData.slug ?? "";
+      router.replace(
+        `/paywall?reason=lock&tier=${tier}&feature=ai_persona_${slug}` as any
+      );
+      return;
+    }
+
     const { data: personas } = await supabase.rpc("get_ai_personas_for_feed");
     const found = (personas ?? []).find(
       (p: AiPersona) => p.user_id === personaId
@@ -195,10 +212,7 @@ export default function ResenhIAScreen() {
       if (msgs) setMessages(msgs as ChatMessage[]);
     }
 
-    const { data: quotaData } = await supabase.rpc("check_ai_quota", {
-      p_persona_id: personaId,
-    });
-    if (quotaData) {
+    if (quotaData && quotaData.success !== false) {
       const used = quotaData.used ?? 0;
       const limit = quotaData.daily_limit ?? 15;
       setRemainingQuota({ remaining: limit - used, limit });
@@ -252,6 +266,19 @@ export default function ResenhIAScreen() {
           setSending(false);
           return;
         }
+
+        // Se o plano expirou no meio da sessão, leva pro paywall
+        if (data?.error_code === "persona_locked") {
+          const tier = data?.required_tier ?? "super";
+          const slug = data?.slug ?? "";
+          setMessages((prev) => prev.filter((m) => m.id !== tempId));
+          setSending(false);
+          router.replace(
+            `/paywall?reason=lock&tier=${tier}&feature=ai_persona_${slug}` as any
+          );
+          return;
+        }
+
         throw new Error(data?.error ?? "Erro desconhecido");
       }
 

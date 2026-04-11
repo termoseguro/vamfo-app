@@ -30,6 +30,7 @@ import { supabase } from "../../lib/supabase";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
 import PiqueSurge from "../../components/PiqueSurge";
 import SwipeCard, { CARD_W, CARD_H } from "../../components/SwipeCard";
+import AiTeaserCard, { type AiTeaserData } from "../../components/AiTeaserCard";
 import PressableScale from "../../components/PressableScale";
 
 // ─── Haptics (graceful degradation) ────────────────────────
@@ -66,7 +67,22 @@ type DiscoveryProfile = {
   availability_status: string | null;
   distance_km: number | null;
   is_blind_mode?: boolean;
+  is_ai_teaser?: false;  // discriminante (sempre false/undefined em perfis humanos)
 };
+
+// Item de convite pra ResenhIA — injetado no feed da Pista
+// a cada TEASER_EVERY perfis. Ephemeral: nunca vai pro banco.
+type FeedTeaser = {
+  id: string;          // "ai_teaser_<slug>_<timestamp>" — único por injecao
+  is_ai_teaser: true;
+  teaser: AiTeaserData;
+};
+
+type FeedItem = DiscoveryProfile | FeedTeaser;
+
+// Injeta 1 teaser a cada N perfis humanos. Conversado com Rafa:
+// 10 é o ponto de equilibrio "vende sem perturbar".
+const TEASER_EVERY = 10;
 
 type VipProfile = {
   id: string;
@@ -262,9 +278,18 @@ export default function APista() {
   const { user, profile } = useAuth();
   const router   = useRouter();
 
-  const [profiles, setProfiles]         = useState<DiscoveryProfile[]>([]);
+  const [profiles, setProfiles]         = useState<FeedItem[]>([]);
   // currentIndex sempre 0 — advance() faz splice do topo (Optimistic UI)
   const [loading, setLoading]           = useState(true);
+
+  // ── ResenhIA teaser (Fase 6) ────────────────────────────────
+  // Lista de personas IA disponiveis (com info de unlock) pro sorteio
+  // do teaser. Carregada 1x no mount e reusada. Se user troca de
+  // plano, proxima sessao pega update via useFocusEffect.
+  const [aiTeaserPool, setAiTeaserPool] = useState<AiTeaserData[]>([]);
+  // Dismissed na sessao atual (ephemeral — nao persiste).
+  // Evita que o user veja o mesmo convite 3x seguidas ao skipar.
+  const dismissedTeasers = useRef<Set<string>>(new Set());
   const [matchModal, setMatchModal]     = useState<{ name: string; photoUrl: string | null; matchId: string } | null>(null);
   const [myPhotoUrl, setMyPhotoUrl]     = useState<string | null>(null);
 
@@ -341,6 +366,22 @@ export default function APista() {
       });
   }, [user]);
 
+  // ── AI teaser pool: carrega personas 1x pra uso nos convites ──
+  useEffect(() => {
+    if (!user) return;
+    supabase.rpc("get_ai_personas_for_feed").then(({ data }) => {
+      if (!Array.isArray(data)) return;
+      const pool: AiTeaserData[] = data.map((p: any) => ({
+        slug:        p.slug,
+        user_id:     p.user_id,
+        name:        p.name,
+        avatar_url:  p.avatar_url,
+        is_unlocked: Boolean(p.is_unlocked),
+      }));
+      setAiTeaserPool(pool);
+    });
+  }, [user?.id]);
+
   useEffect(() => {
     if (matchModal) {
       Animated.parallel([
@@ -406,6 +447,40 @@ export default function APista() {
     }
   }, [boostMinutesLeft]);
 
+  // ── AI teaser injection ─────────────────────────────────────
+  // Dado uma lista de perfis humanos, injeta 1 teaser a cada
+  // TEASER_EVERY (rotacionando entre personas nao-dismissadas na
+  // sessao). Se nao ha personas no pool, retorna a lista como esta.
+  // Por que aqui: atuar no momento do fetch deixa a lista pronta e
+  // evita re-render caro no render path.
+  function injectTeasers(humanList: DiscoveryProfile[]): FeedItem[] {
+    if (aiTeaserPool.length === 0 || humanList.length === 0) return humanList;
+
+    const available = aiTeaserPool.filter(
+      (p) => !dismissedTeasers.current.has(p.slug)
+    );
+    if (available.length === 0) return humanList;
+
+    const out: FeedItem[] = [];
+    let personaIdx = Math.floor(Math.random() * available.length);
+
+    humanList.forEach((prof, i) => {
+      out.push(prof);
+      // A cada TEASER_EVERY perfis, insere um teaser ANTES do proximo
+      if ((i + 1) % TEASER_EVERY === 0) {
+        const persona = available[personaIdx % available.length];
+        personaIdx += 1;
+        out.push({
+          id:           `ai_teaser_${persona.slug}_${Date.now()}_${i}`,
+          is_ai_teaser: true,
+          teaser:       persona,
+        });
+      }
+    });
+
+    return out;
+  }
+
   // ── Fetch ───────────────────────────────────────────────────
   const fetchingRef = useRef(false);
 
@@ -442,15 +517,23 @@ export default function APista() {
       photoMap[p.user_id] = u.publicUrl;
     });
 
-    const newProfiles = data.map((p: any) => ({ ...p, photo_url: photoMap[p.id] ?? null }));
+    const newProfiles: DiscoveryProfile[] = data.map((p: any) => ({
+      ...p,
+      photo_url: photoMap[p.id] ?? null,
+    }));
+
+    // Injeta os teasers da ResenhIA no batch recem-fetchado
+    const withTeasers = injectTeasers(newProfiles);
 
     if (replace) {
-      setProfiles(newProfiles);
+      setProfiles(withTeasers);
     } else {
-      // Append: adiciona ao final sem resetar a fila atual
+      // Append: adiciona ao final sem resetar a fila atual.
+      // Deduplica pelo id (funciona pra humanos E teasers — cada teaser
+      // tem id unico porque inclui timestamp).
       setProfiles((prev) => {
         const existingIds = new Set(prev.map((p: any) => p.id));
-        const fresh = newProfiles.filter((p: any) => !existingIds.has(p.id));
+        const fresh = withTeasers.filter((p: any) => !existingIds.has(p.id));
         return [...prev, ...fresh];
       });
     }
@@ -495,9 +578,15 @@ export default function APista() {
     });
   }
 
+  // Helper: true se o item atual é um teaser de IA (nao registra
+  // nada no banco, nao conta pra historico de rewind).
+  function isTeaser(item: FeedItem | undefined): item is FeedTeaser {
+    return !!item && (item as FeedTeaser).is_ai_teaser === true;
+  }
+
   async function handleLike() {
     const p = profiles[0];
-    if (!p) return;
+    if (!p || isTeaser(p)) return;
     impact("light");
     pushHistory(p, "like");
     // Optimistic UI: remove card imediatamente, grava em background
@@ -512,7 +601,7 @@ export default function APista() {
 
   async function handleBlindLike() {
     const p = profiles[0];
-    if (!p) return;
+    if (!p || isTeaser(p)) return;
     impact("light");
     pushHistory(p, "blind");
     advance();
@@ -526,12 +615,33 @@ export default function APista() {
 
   async function handlePass() {
     const p = profiles[0];
-    if (!p) return;
+    if (!p || isTeaser(p)) return;
     impact("light");
     pushHistory(p, "pass");
     advance();
     supabase.from("user_passes").insert({ passer_id: user!.id, passed_id: p.id })
       .then(({ error }) => { if (error) console.error("handlePass error:", error); });
+  }
+
+  // ── Teaser actions (ResenhIA) ───────────────────────────────
+  // Tap "Conhecer": vai pra tab ResenhIA OU pro paywall se bloqueada.
+  // Tap "Agora nao": marca como dismissed na sessao e avanca.
+  function handleTeaserOpen(teaser: AiTeaserData) {
+    impact("light");
+    advance();
+    if (teaser.is_unlocked) {
+      router.push("/(tabs)/resenhia");
+    } else {
+      // Gatilho sutil: paywall ja tem copy especifica por persona
+      router.push(
+        `/paywall?reason=lock&feature=ai_persona_${teaser.slug}` as any
+      );
+    }
+  }
+
+  function handleTeaserSkip(teaser: AiTeaserData) {
+    dismissedTeasers.current.add(teaser.slug);
+    advance();
   }
 
   // ── Rewind ───────────────────────────────────────────────────
@@ -663,7 +773,7 @@ export default function APista() {
 
   async function handlePiqueSurge() {
     const p = profiles[0];
-    if (!p) return;
+    if (!p || isTeaser(p)) return;
     // Surge completo → envia pique com custo padrão (50 coins)
     const { data, error } = await supabase.rpc("send_pique", {
       p_target_id: p.id,
@@ -879,14 +989,43 @@ export default function APista() {
             <Text style={styles.refreshText}>Tentar de novo</Text>
           </TouchableOpacity>
         </View>
+      ) : isTeaser(current) ? (
+        // ── Teaser da ResenhIA: substitui o SwipeCard sem botoes de swipe ──
+        // Mantem a mesma area do stage pra nao mexer no layout.
+        <View style={styles.stage}>
+          {profiles[1] && !isTeaser(profiles[1]) && (
+            <View style={styles.cardBehind}>
+              {(profiles[1] as DiscoveryProfile).photo_url ? (
+                <Image
+                  source={{ uri: (profiles[1] as DiscoveryProfile).photo_url! }}
+                  style={StyleSheet.absoluteFillObject}
+                  resizeMode="cover"
+                  blurRadius={2}
+                />
+              ) : (
+                <View style={[StyleSheet.absoluteFillObject, { backgroundColor: COLORS.surfaceHigh }]} />
+              )}
+            </View>
+          )}
+
+          <AiTeaserCard
+            key={current.id}
+            persona={current.teaser}
+            onOpen={() => handleTeaserOpen(current.teaser)}
+            onSkip={() => handleTeaserSkip(current.teaser)}
+          />
+
+          {/* Nao mostramos a action row tradicional no teaser —
+              o card ja traz os proprios botoes "Agora nao" / "Conhecer" */}
+        </View>
       ) : (
         <View style={styles.stage}>
-          {/* Card por baixo — peek do próximo perfil */}
-          {profiles[1] && (
+          {/* Card por baixo — peek do próximo perfil (ignora teaser) */}
+          {profiles[1] && !isTeaser(profiles[1]) && (
             <View style={styles.cardBehind}>
-              {profiles[1].photo_url ? (
+              {(profiles[1] as DiscoveryProfile).photo_url ? (
                 <Image
-                  source={{ uri: profiles[1].photo_url! }}
+                  source={{ uri: (profiles[1] as DiscoveryProfile).photo_url! }}
                   style={StyleSheet.absoluteFillObject}
                   resizeMode="cover"
                   blurRadius={2}
@@ -900,7 +1039,7 @@ export default function APista() {
           {/* Card atual — swipeable + tappable */}
           <SwipeCard
             key={current.id}
-            profile={current}
+            profile={current as DiscoveryProfile}
             onLike={handleLike}
             onPass={handlePass}
             onTap={() => router.push(`/user/${current.id}`)}

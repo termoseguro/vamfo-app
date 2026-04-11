@@ -4,6 +4,15 @@
  *
  * O lounge de entrada. Usuário escolhe com qual IA quer "esquentar"
  * antes de entrar na pista. Cada agente tem um plano de acesso.
+ *
+ * Tier gating (Fase 6):
+ *   • O backend (get_ai_personas_for_feed) agora retorna required_tier
+ *     e is_unlocked por persona. O front usa esses campos pra renderizar
+ *     cadeado de forma SUTIL:
+ *     - avatar blurred + tint do accent
+ *     - badge "🔒 Super/Max" em vez do badge do plano normal
+ *     - nome + tagline continuam visíveis (curiosity gap)
+ *     - tap leva pro paywall com reason=ai_persona_<slug>
  */
 
 import { useEffect, useState, useCallback } from "react";
@@ -27,62 +36,44 @@ import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
 const { width: SCREEN_W } = Dimensions.get("window");
 const MAX_W = Math.min(SCREEN_W, 480);
 
-// Visual + plano de cada persona
-const PERSONA_CONFIG: Record<
+// Visual de cada persona (apenas estético — tier vem do backend)
+const PERSONA_VISUAL: Record<
   string,
-  {
-    emoji: string;
-    bg: string;
-    accent: string;
-    plan: string;
-    planColor: string;
-    planBg: string;
-  }
+  { emoji: string; bg: string; accent: string }
 > = {
-  "00000000-0000-0000-0000-000000000a01": {
-    emoji: "🌹",
-    bg: "#3D1A2A",
-    accent: "#C2697A",
-    plan: "Free",
-    planColor: COLORS.textSecondary,
-    planBg: COLORS.surfaceHigh,
-  },
-  "00000000-0000-0000-0000-000000000a02": {
-    emoji: "💜",
-    bg: "#1A1A3D",
-    accent: "#7C3AED",
-    plan: "Super",
-    planColor: "#A78BFA",
-    planBg: "#1C1040",
-  },
-  "00000000-0000-0000-0000-000000000a03": {
-    emoji: "🔥",
-    bg: "#3D2A1A",
-    accent: "#F59E0B",
-    plan: "Max",
-    planColor: "#FCD34D",
-    planBg: "#231900",
-  },
+  a01: { emoji: "🌹", bg: "#3D1A2A", accent: "#C2697A" },
+  a02: { emoji: "💜", bg: "#1A1A3D", accent: "#7C3AED" },
+  a03: { emoji: "🔥", bg: "#3D2A1A", accent: "#F59E0B" },
 };
 
-const DEFAULT_CONFIG = {
+const DEFAULT_VISUAL = {
   emoji: "✨",
   bg: "#1A1A20",
   accent: COLORS.primary,
-  plan: "Free",
-  planColor: COLORS.textSecondary,
-  planBg: COLORS.surfaceHigh,
+};
+
+// Label + cor do plano (fonte: tier vindo do backend)
+const TIER_BADGE: Record<
+  string,
+  { label: string; color: string; bg: string }
+> = {
+  free:  { label: "Free",  color: COLORS.textSecondary, bg: COLORS.surfaceHigh },
+  super: { label: "Super", color: "#A78BFA",            bg: "#1C1040"          },
+  max:   { label: "Max",   color: "#FCD34D",            bg: "#231900"          },
 };
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type AiPersona = {
   user_id: string;
+  slug: string;
   name: string;
   display_name: string;
   tagline: string;
   personality_tags: string[];
   avatar_url: string | null;
+  required_tier: "free" | "super" | "max";
+  is_unlocked: boolean;
 };
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
@@ -95,14 +86,21 @@ export default function ResenhIATabScreen() {
   useEffect(() => {
     (async () => {
       const { data } = await supabase.rpc("get_ai_personas_for_feed");
-      if (Array.isArray(data)) setPersonas(data);
+      if (Array.isArray(data)) setPersonas(data as AiPersona[]);
       setLoading(false);
     })();
   }, []);
 
   const handleOpen = useCallback(
-    (personaId: string) => {
-      router.push(`/resenhia/${personaId}`);
+    (persona: AiPersona) => {
+      if (persona.is_unlocked) {
+        router.push(`/resenhia/${persona.user_id}`);
+      } else {
+        // Gatilho sutil: leva pro paywall com reason específica
+        router.push(
+          `/paywall?reason=lock&tier=${persona.required_tier}&feature=ai_persona_${persona.slug}` as any
+        );
+      }
     },
     [router]
   );
@@ -144,8 +142,8 @@ export default function ResenhIATabScreen() {
               <PersonaCard
                 key={p.user_id}
                 persona={p}
-                config={PERSONA_CONFIG[p.user_id] ?? DEFAULT_CONFIG}
-                onPress={() => handleOpen(p.user_id)}
+                visual={PERSONA_VISUAL[p.slug] ?? DEFAULT_VISUAL}
+                onPress={() => handleOpen(p)}
               />
             ))}
           </View>
@@ -166,23 +164,34 @@ export default function ResenhIATabScreen() {
 
 function PersonaCard({
   persona,
-  config,
+  visual,
   onPress,
 }: {
   persona: AiPersona;
-  config: typeof DEFAULT_CONFIG;
+  visual: typeof DEFAULT_VISUAL;
   onPress: () => void;
 }) {
+  const locked = !persona.is_unlocked;
+  const tierBadge = TIER_BADGE[persona.required_tier] ?? TIER_BADGE.free;
+
   return (
     <TouchableOpacity
-      style={[styles.card, { borderColor: config.accent + "44" }]}
+      style={[
+        styles.card,
+        { borderColor: visual.accent + (locked ? "22" : "44") },
+        locked && styles.cardLocked,
+      ]}
       onPress={onPress}
       activeOpacity={0.82}
     >
       {/* Radial glow — círculo absoluto canto superior esquerdo */}
       <View
         pointerEvents="none"
-        style={[styles.cardGlow, { backgroundColor: config.accent }]}
+        style={[
+          styles.cardGlow,
+          { backgroundColor: visual.accent },
+          locked && { opacity: 0.05 },
+        ]}
       />
 
       {/* Plano de acesso — canto superior direito */}
@@ -190,13 +199,14 @@ function PersonaCard({
         style={[
           styles.planBadge,
           {
-            backgroundColor: config.planBg,
-            borderColor: config.planColor + "66",
+            backgroundColor: tierBadge.bg,
+            borderColor: tierBadge.color + "66",
           },
         ]}
       >
-        <Text style={[styles.planText, { color: config.planColor }]}>
-          {config.plan}
+        {locked && <Text style={[styles.planLockIcon, { color: tierBadge.color }]}>🔒 </Text>}
+        <Text style={[styles.planText, { color: tierBadge.color }]}>
+          {tierBadge.label}
         </Text>
       </View>
 
@@ -206,24 +216,28 @@ function PersonaCard({
           style={[
             styles.avatarRing,
             {
-              borderColor: config.accent,
-              shadowColor: config.accent,
+              borderColor: visual.accent,
+              shadowColor: visual.accent,
             },
+            locked && { shadowOpacity: 0.25 },
           ]}
         >
-          <View style={[styles.avatarInner, { backgroundColor: config.bg }]}>
+          <View style={[styles.avatarInner, { backgroundColor: visual.bg }]}>
             {persona.avatar_url ? (
               <Image
                 source={{ uri: persona.avatar_url }}
                 style={styles.avatarImg}
+                blurRadius={locked ? 6 : 0}
               />
             ) : (
-              <Text style={styles.avatarEmoji}>{config.emoji}</Text>
+              <Text style={[styles.avatarEmoji, locked && { opacity: 0.6 }]}>
+                {visual.emoji}
+              </Text>
             )}
           </View>
         </View>
         {/* AI badge */}
-        <View style={[styles.aiBadge, { backgroundColor: config.accent }]}>
+        <View style={[styles.aiBadge, { backgroundColor: visual.accent }]}>
           <Text style={styles.aiBadgeText}>IA</Text>
         </View>
       </View>
@@ -237,7 +251,7 @@ function PersonaCard({
           {persona.display_name}
         </Text>
         <Text
-          style={[styles.personaTagline, { color: config.accent }]}
+          style={[styles.personaTagline, { color: visual.accent }]}
           numberOfLines={2}
           ellipsizeMode="tail"
         >
@@ -247,10 +261,10 @@ function PersonaCard({
           {persona.personality_tags.slice(0, 2).map((tag) => (
             <View
               key={tag}
-              style={[styles.tag, { borderColor: config.accent + "44" }]}
+              style={[styles.tag, { borderColor: visual.accent + "44" }]}
             >
               <Text
-                style={[styles.tagText, { color: config.accent }]}
+                style={[styles.tagText, { color: visual.accent }]}
                 numberOfLines={1}
               >
                 {tag}
@@ -261,7 +275,15 @@ function PersonaCard({
       </View>
 
       {/* Chevron */}
-      <Text style={[styles.chevron, { color: config.accent }]}>›</Text>
+      <Text
+        style={[
+          styles.chevron,
+          { color: visual.accent },
+          locked && { opacity: 0.4, fontSize: 22 },
+        ]}
+      >
+        ›
+      </Text>
     </TouchableOpacity>
   );
 }
@@ -354,6 +376,11 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     elevation: SIZES.elevation.lg,
   },
+  cardLocked: {
+    // Menos "brilho" pra sinalizar sutilmente que tá bloqueado
+    shadowOpacity: 0.18,
+    backgroundColor: COLORS.surface,
+  },
   // Radial glow — círculo largo com baixíssima opacidade
   cardGlow: {
     position: "absolute",
@@ -374,12 +401,17 @@ const styles = StyleSheet.create({
     borderRadius: SIZES.radius.sm,
     paddingHorizontal: 7,
     paddingVertical: 2,
+    flexDirection: "row",
+    alignItems: "center",
   },
   planText: {
     fontSize: 9,
     fontWeight: TYPOGRAPHY.weight.extraBold,
     letterSpacing: 0.8,
     textTransform: "uppercase",
+  },
+  planLockIcon: {
+    fontSize: 8,
   },
 
   // Avatar

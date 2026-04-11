@@ -76,6 +76,10 @@ Deno.serve(async (req: Request) => {
       const statusMap: Record<string, { msg: string; code: number }> = {
         not_authenticated: { msg: "Não autenticado", code: 401 },
         persona_not_found: { msg: "Persona não encontrada", code: 404 },
+        persona_locked:    {
+          msg: `Esta IA faz parte do plano ${rpcResult?.required_tier ?? "premium"}. Desbloqueie para conversar.`,
+          code: 403,
+        },
         ai_cannot_chat:    { msg: "Operação não permitida", code: 403 },
         empty_message:     { msg: "Mensagem vazia", code: 400 },
         message_too_long:  { msg: "Mensagem muito longa", code: 400 },

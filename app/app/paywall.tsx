@@ -107,6 +107,23 @@ const REASON_TITLE: Record<string, { title: string; sub: string }> = {
   },
 };
 
+/* Copy especifica de cada persona IA — quando feature=ai_persona_XX */
+const AI_PERSONA_COPY: Record<
+  string,
+  { title: string; sub: string; tier: "super" | "max" }
+> = {
+  a02: {
+    title: "Conheca a Maya 💜",
+    sub:   "A melhor amiga virtual que te ajuda a planejar o proximo encontro — disponivel no Super.",
+    tier:  "super",
+  },
+  a03: {
+    title: "A Valentina ta te esperando 🔥",
+    sub:   "A ousada do lounge VAMFO. Conversas sem filtro, so no plano Max.",
+    tier:  "max",
+  },
+};
+
 /* ─────────────────────────── component ─────────────────────── */
 
 export default function Paywall() {
@@ -116,12 +133,18 @@ export default function Paywall() {
     reason?:    string;
     tier?:      string;
     required?:  string;
+    feature?:   string;
   }>();
 
   const rc = useRevenueCat();
 
+  // Feature override: quando feature=ai_persona_XX, usamos copy e tier especificos
+  const aiPersonaMatch = params.feature?.match(/^ai_persona_(a\d{2})$/);
+  const aiPersonaSlug  = aiPersonaMatch?.[1];
+  const aiPersonaCopy  = aiPersonaSlug ? AI_PERSONA_COPY[aiPersonaSlug] : null;
+
   const [selected, setSelected] = useState<"super" | "max">(
-    (params.tier as "super" | "max") ?? "super",
+    aiPersonaCopy?.tier ?? (params.tier as "super" | "max") ?? "super",
   );
   const [purchasing, setPurchasing] = useState(false);
   const [coinsBalance, setCoinsBalance] = useState<number | null>(null);
@@ -138,7 +161,9 @@ export default function Paywall() {
   }, [user]);
 
   const reasonKey = (params.reason ?? "default") as keyof typeof REASON_TITLE;
-  const reason    = REASON_TITLE[reasonKey] ?? REASON_TITLE.default;
+  const reason    = aiPersonaCopy
+    ? { title: aiPersonaCopy.title, sub: aiPersonaCopy.sub }
+    : (REASON_TITLE[reasonKey] ?? REASON_TITLE.default);
   const required  = params.required ? Number(params.required) : null;
 
   const selectedPackage: RcPackage | null = useMemo(() => {
