@@ -160,9 +160,11 @@ function RootNavigator() {
       if (!inOnboarding && !inVerification && !inResetPass) {
         router.replace("/onboarding");
       }
-    } else if (!profile.has_completed_tutorial) {
-      // Perfil existe mas tutorial não foi completado → simulator
-      // O simulator ensina swipe, O Trato e reviews antes da Pista.
+    } else if (profile.has_completed_tutorial === false) {
+      // Perfil existe mas tutorial explicitamente false → simulator.
+      // Usa === false (não !value) para que undefined (migration 048
+      // ainda não aplicada) seja tratado como "já completou" e não
+      // bloqueie users existentes.
       if (!inSimulator) {
         router.replace("/simulator");
       }

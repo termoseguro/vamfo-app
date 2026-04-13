@@ -81,31 +81,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true;
 
-    // ── Bootstrap imediato ────────────────────────────────────────
-    // getSession() retorna o cache local. Usamos para bootstrap
-    // imediato — tanto com sessão quanto sem. O token pode estar
-    // stale, mas o Supabase auto-renova nas próximas chamadas API.
+    // ── Mecanismo ÚNICO de bootstrap + listener contínuo ─────────
     //
-    // BUG ANTERIOR: só tratava o caso null. Quando havia sessão no
-    // cache, ficava esperando onAuthStateChange — que no web (F5)
-    // às vezes não dispara ou atrasa, causando loading infinito.
-    supabase.auth.getSession().then(async ({ data: { session: cached } }) => {
-      if (!mounted) return;
-      if (cached?.user) {
-        setSession(cached);
-        await fetchProfile(cached.user.id);
-      } else {
-        setSession(null);
-        setProfile(null);
-      }
-      if (mounted) setLoading(false);
-    });
-
-    // ── Listener contínuo ────────────────────────────────────────
-    // Cobre mudanças posteriores ao bootstrap: SIGNED_IN, SIGNED_OUT,
-    // TOKEN_REFRESHED, PASSWORD_RECOVERY.
-    // NÃO reseta loading — o bootstrap acima já resolveu o estado
-    // inicial. Isso evita flash de loading em token refresh silencioso.
+    // POR QUE SÓ onAuthStateChange:
+    //   No Supabase v2, getSession() NÃO é um read local. Ele adquire
+    //   um navigator.lock interno e tenta refresh do token via rede.
+    //   onAuthStateChange(INITIAL_SESSION) TAMBÉM chama getSession()
+    //   internamente. Chamar ambos cria LOCK CONTENTION: se o refresh
+    //   do token demora (rede lenta, cold start), os dois ficam
+    //   bloqueados esperando o lock, e setLoading(false) nunca executa.
+    //
+    //   Solução: usar APENAS onAuthStateChange. O evento INITIAL_SESSION
+    //   dispara automaticamente no setup, faz o refresh, e retorna a
+    //   sessão validada. É o mecanismo canônico do Supabase v2.
+    //
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (_event, session) => {
         if (!mounted) return;
@@ -117,11 +106,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setSession(null);
           setProfile(null);
         }
+        if (mounted) setLoading(false);
       }
     );
 
+    // ── Safety timeout ───────────────────────────────────────────
+    // Se INITIAL_SESSION não resolver em 4s (rede caiu, servidor
+    // lento, edge case no SDK), força loading=false para NUNCA
+    // travar na tela de carregamento. Usuário cairá no login
+    // (fallback seguro para auth state não resolvido).
+    const safety = setTimeout(() => {
+      if (mounted) {
+        console.warn("[AuthProvider] bootstrap timeout — forcing loading=false");
+        setLoading(false);
+      }
+    }, 4000);
+
     return () => {
       mounted = false;
+      clearTimeout(safety);
       subscription.unsubscribe();
     };
   }, []);
