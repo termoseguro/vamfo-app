@@ -1,18 +1,21 @@
 /**
- * ResenhIA — Tab Screen (Seleção de Agente)
+ * ResenhIA — Tab Screen (Seleção de Arquétipo)
  * app/(tabs)/resenhia.tsx
  *
- * O lounge de entrada. Usuário escolhe com qual IA quer "esquentar"
- * antes de entrar na pista. Cada agente tem um plano de acesso.
+ * Lounge de entrada. Usuário escolhe com qual VIBE quer treinar
+ * antes de entrar na pista. Cada arquétipo tem um plano de acesso.
  *
- * Tier gating (Fase 6):
- *   • O backend (get_ai_personas_for_feed) agora retorna required_tier
- *     e is_unlocked por persona. O front usa esses campos pra renderizar
- *     cadeado de forma SUTIL:
- *     - avatar blurred + tint do accent
- *     - badge "🔒 Super/Max" em vez do badge do plano normal
- *     - nome + tagline continuam visíveis (curiosity gap)
- *     - tap leva pro paywall com reason=ai_persona_<slug>
+ * REFATOR FASE 7 (2026-04-11):
+ *  • Cards mostram ARQUÉTIPO ("A Conquista", "A Parceira", "A Ousada")
+ *    em vez de nomes humanos hardcoded — o nome real é sorteado
+ *    em runtime dentro do chat (depende do gênero do user).
+ *  • Avatar = silhueta SVG (gênero baseado em users.preference).
+ *  • Se preference='other' (Todos), silhueta neutra (mistério).
+ *  • Tier gating sutil: blur + cadeado quando bloqueado.
+ *
+ * UX rule (Rafa): "uma mulher hetero não pode ver wingwoman de
+ * sedução" — por isso o front fetcha users.preference e adapta
+ * o gênero da silhueta antes mesmo de entrar no chat.
  */
 
 import { useEffect, useState, useCallback } from "react";
@@ -23,34 +26,30 @@ import {
   StyleSheet,
   ScrollView,
   ActivityIndicator,
-  Image,
   SafeAreaView,
   Dimensions,
 } from "react-native";
 import { useRouter } from "expo-router";
 import { supabase } from "../../lib/supabase";
+import { useAuth } from "../../lib/AuthProvider";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
+import SilhouetteAvatar, {
+  type SilhouetteGender,
+} from "../../components/SilhouetteAvatar";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const { width: SCREEN_W } = Dimensions.get("window");
 const MAX_W = Math.min(SCREEN_W, 480);
 
-// Visual de cada persona (apenas estético — tier vem do backend)
-const PERSONA_VISUAL: Record<
-  string,
-  { emoji: string; bg: string; accent: string }
-> = {
-  a01: { emoji: "🌹", bg: "#3D1A2A", accent: "#C2697A" },
-  a02: { emoji: "💜", bg: "#1A1A3D", accent: "#7C3AED" },
-  a03: { emoji: "🔥", bg: "#3D2A1A", accent: "#F59E0B" },
+// Visual estético de cada arquétipo (slug → cor + gradient)
+const PERSONA_VISUAL: Record<string, { bg: string; accent: string }> = {
+  a01: { bg: "#3D1A2A", accent: "#C2697A" },
+  a02: { bg: "#1A1A3D", accent: "#7C3AED" },
+  a03: { bg: "#3D2A1A", accent: "#F59E0B" },
 };
 
-const DEFAULT_VISUAL = {
-  emoji: "✨",
-  bg: "#1A1A20",
-  accent: COLORS.primary,
-};
+const DEFAULT_VISUAL = { bg: "#1A1A20", accent: COLORS.primary };
 
 // Label + cor do plano (fonte: tier vindo do backend)
 const TIER_BADGE: Record<
@@ -67,36 +66,56 @@ const TIER_BADGE: Record<
 type AiPersona = {
   user_id: string;
   slug: string;
-  name: string;
-  display_name: string;
+  archetype: string;
   tagline: string;
   personality_tags: string[];
-  avatar_url: string | null;
   required_tier: "free" | "super" | "max";
   is_unlocked: boolean;
 };
+
+// Mapping de users.preference (gender_type) → gênero da silhueta.
+// 'other' = "Todos" → silhueta neutra (mistério até user escolher).
+function preferenceToSilhouette(pref: string | null): SilhouetteGender {
+  if (pref === "male" || pref === "female" || pref === "non_binary") {
+    return pref;
+  }
+  return null; // 'other' ou indefinido → neutro
+}
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function ResenhIATabScreen() {
   const router = useRouter();
+  const { user } = useAuth();
   const [personas, setPersonas] = useState<AiPersona[]>([]);
+  const [silhouetteGender, setSilhouetteGender] =
+    useState<SilhouetteGender>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (!user) return;
     (async () => {
-      const { data } = await supabase.rpc("get_ai_personas_for_feed");
-      if (Array.isArray(data)) setPersonas(data as AiPersona[]);
+      // Fetch paralelo: pool de arquétipos + preferência do user
+      const [{ data: personasData }, { data: userData }] = await Promise.all([
+        supabase.rpc("get_ai_personas_for_feed"),
+        supabase.from("users").select("preference").eq("id", user.id).single(),
+      ]);
+
+      if (Array.isArray(personasData)) {
+        setPersonas(personasData as AiPersona[]);
+      }
+      setSilhouetteGender(
+        preferenceToSilhouette((userData as any)?.preference ?? null)
+      );
       setLoading(false);
     })();
-  }, []);
+  }, [user]);
 
   const handleOpen = useCallback(
     (persona: AiPersona) => {
       if (persona.is_unlocked) {
         router.push(`/resenhia/${persona.user_id}`);
       } else {
-        // Gatilho sutil: leva pro paywall com reason específica
         router.push(
           `/paywall?reason=lock&tier=${persona.required_tier}&feature=ai_persona_${persona.slug}` as any
         );
@@ -125,7 +144,7 @@ export default function ResenhIATabScreen() {
         {/* ── Disclaimer ── */}
         <View style={styles.disclaimer}>
           <Text style={styles.disclaimerText}>
-            🎭 Todos os agentes são IAs treinadas. Nenhuma é uma pessoa real.
+            🎭 Todos os agentes são IAs treinadas. Nenhum é uma pessoa real.
           </Text>
         </View>
 
@@ -143,6 +162,7 @@ export default function ResenhIATabScreen() {
                 key={p.user_id}
                 persona={p}
                 visual={PERSONA_VISUAL[p.slug] ?? DEFAULT_VISUAL}
+                silhouetteGender={silhouetteGender}
                 onPress={() => handleOpen(p)}
               />
             ))}
@@ -165,10 +185,12 @@ export default function ResenhIATabScreen() {
 function PersonaCard({
   persona,
   visual,
+  silhouetteGender,
   onPress,
 }: {
   persona: AiPersona;
   visual: typeof DEFAULT_VISUAL;
+  silhouetteGender: SilhouetteGender;
   onPress: () => void;
 }) {
   const locked = !persona.is_unlocked;
@@ -184,7 +206,7 @@ function PersonaCard({
       onPress={onPress}
       activeOpacity={0.82}
     >
-      {/* Radial glow — círculo absoluto canto superior esquerdo */}
+      {/* Radial glow no canto */}
       <View
         pointerEvents="none"
         style={[
@@ -204,51 +226,31 @@ function PersonaCard({
           },
         ]}
       >
-        {locked && <Text style={[styles.planLockIcon, { color: tierBadge.color }]}>🔒 </Text>}
+        {locked && (
+          <Text style={[styles.planLockIcon, { color: tierBadge.color }]}>🔒 </Text>
+        )}
         <Text style={[styles.planText, { color: tierBadge.color }]}>
           {tierBadge.label}
         </Text>
       </View>
 
-      {/* Avatar */}
+      {/* Avatar — silhueta SVG */}
       <View style={styles.avatarCol}>
-        <View
-          style={[
-            styles.avatarRing,
-            {
-              borderColor: visual.accent,
-              shadowColor: visual.accent,
-            },
-            locked && { shadowOpacity: 0.25 },
-          ]}
-        >
-          <View style={[styles.avatarInner, { backgroundColor: visual.bg }]}>
-            {persona.avatar_url ? (
-              <Image
-                source={{ uri: persona.avatar_url }}
-                style={styles.avatarImg}
-                blurRadius={locked ? 6 : 0}
-              />
-            ) : (
-              <Text style={[styles.avatarEmoji, locked && { opacity: 0.6 }]}>
-                {visual.emoji}
-              </Text>
-            )}
-          </View>
-        </View>
-        {/* AI badge */}
+        <SilhouetteAvatar
+          gender={silhouetteGender}
+          accent={visual.accent}
+          size={72}
+          opacity={locked ? 0.45 : 1}
+        />
         <View style={[styles.aiBadge, { backgroundColor: visual.accent }]}>
           <Text style={styles.aiBadgeText}>IA</Text>
         </View>
       </View>
 
-      {/* Info */}
+      {/* Info — arquétipo é o destaque */}
       <View style={styles.infoCol}>
-        <Text style={styles.personaName} numberOfLines={1}>
-          {persona.name}
-        </Text>
-        <Text style={styles.personaDisplay} numberOfLines={1}>
-          {persona.display_name}
+        <Text style={styles.archetypeName} numberOfLines={1}>
+          {persona.archetype}
         </Text>
         <Text
           style={[styles.personaTagline, { color: visual.accent }]}
@@ -369,7 +371,6 @@ const styles = StyleSheet.create({
     paddingVertical: SIZES.padding.md,
     paddingHorizontal: SIZES.padding.md,
     gap: SIZES.gap.md,
-    // Depth
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.28,
@@ -377,11 +378,9 @@ const styles = StyleSheet.create({
     elevation: SIZES.elevation.lg,
   },
   cardLocked: {
-    // Menos "brilho" pra sinalizar sutilmente que tá bloqueado
     shadowOpacity: 0.18,
     backgroundColor: COLORS.surface,
   },
-  // Radial glow — círculo largo com baixíssima opacidade
   cardGlow: {
     position: "absolute",
     top: -50,
@@ -414,38 +413,11 @@ const styles = StyleSheet.create({
     fontSize: 8,
   },
 
-  // Avatar
+  // Avatar column
   avatarCol: {
     position: "relative",
     flexShrink: 0,
   },
-  avatarRing: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    borderWidth: 2,
-    padding: 2,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.55,
-    shadowRadius: 8,
-    elevation: SIZES.elevation.md,
-  },
-  avatarInner: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    justifyContent: "center",
-    alignItems: "center",
-    overflow: "hidden",
-  },
-  avatarImg: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-  },
-  avatarEmoji: { fontSize: 26 },
   aiBadge: {
     position: "absolute",
     bottom: -2,
@@ -463,18 +435,13 @@ const styles = StyleSheet.create({
   // Info column
   infoCol: {
     flex: 1,
-    gap: 3,
+    gap: 4,
   },
-  personaName: {
+  archetypeName: {
     fontSize: SIZES.font.lg,
     fontWeight: TYPOGRAPHY.weight.extraBold,
     color: COLORS.text,
     letterSpacing: TYPOGRAPHY.letterSpacing.tight,
-  },
-  personaDisplay: {
-    fontSize: SIZES.font.xs,
-    color: COLORS.textDisabled,
-    fontWeight: TYPOGRAPHY.weight.medium,
   },
   personaTagline: {
     fontSize: SIZES.font.xs,

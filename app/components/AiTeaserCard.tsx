@@ -9,38 +9,43 @@
  *  • Precisa ser CLARAMENTE identificado como IA (ética + legal).
  *  • Não registra nada no banco — ação "skip" é ephemeral (some
  *    pela sessão, volta no próximo app open).
- *  • Gatilhos de marketing: curiosidade + personificação + presença
- *    (nome real da persona, avatar, vibe). Não usa urgência fake.
+ *  • Gatilhos de marketing: curiosidade + arquétipo + presença
+ *    (silhueta, vibe). Não usa urgência fake.
+ *
+ * REFATOR FASE 7 (2026-04-12):
+ *  • Avatar = SilhouetteAvatar (gênero baseado em users.preference).
+ *  • Headline usa archetype ("A Conquista quer trocar uma ideia")
+ *    em vez de nomes humanos hardcoded.
  *
  * Dimensões: espelham CARD_W/CARD_H do SwipeCard para o layout
  * da Pista não quebrar quando o teaser aparece no lugar de um
  * perfil humano.
  */
 
-import { View, Text, StyleSheet, Image } from "react-native";
+import { View, Text, StyleSheet } from "react-native";
 import PressableScale from "./PressableScale";
 import { CARD_W, CARD_H } from "./SwipeCard";
 import { COLORS, SIZES, TYPOGRAPHY } from "../lib/theme";
+import SilhouetteAvatar, {
+  type SilhouetteGender,
+} from "./SilhouetteAvatar";
 
 // Visual de cada persona (espelho do definido em (tabs)/resenhia.tsx)
 const PERSONA_VISUAL: Record<
   string,
-  { emoji: string; bg: string; accent: string; tagline: string }
+  { bg: string; accent: string; tagline: string }
 > = {
   a01: {
-    emoji: "🌹",
     bg: "#3D1A2A",
     accent: "#C2697A",
     tagline: "Topa um papo antes de deslizar?",
   },
   a02: {
-    emoji: "💜",
     bg: "#1A1A3D",
     accent: "#7C3AED",
-    tagline: "Precisando de um conselho de amiga?",
+    tagline: "Precisando de um conselho?",
   },
   a03: {
-    emoji: "🔥",
     bg: "#3D2A1A",
     accent: "#F59E0B",
     tagline: "Bora esquentar o clima?",
@@ -50,22 +55,22 @@ const PERSONA_VISUAL: Record<
 export type AiTeaserData = {
   slug: string;
   user_id: string;
-  name: string;
-  avatar_url: string | null;
+  archetype: string;
   is_unlocked: boolean;
 };
 
 export default function AiTeaserCard({
   persona,
+  silhouetteGender,
   onOpen,
   onSkip,
 }: {
   persona: AiTeaserData;
+  silhouetteGender: SilhouetteGender;
   onOpen: () => void;
   onSkip: () => void;
 }) {
   const visual = PERSONA_VISUAL[persona.slug] ?? {
-    emoji: "✨",
     bg: "#1A1A20",
     accent: COLORS.primary,
     tagline: "Dá um alô antes de deslizar?",
@@ -80,7 +85,7 @@ export default function AiTeaserCard({
         </View>
       </View>
 
-      {/* ── Avatar grande centrado ── */}
+      {/* ── Avatar — silhueta SVG ── */}
       <View style={styles.avatarWrap}>
         <View
           style={[
@@ -91,23 +96,18 @@ export default function AiTeaserCard({
             },
           ]}
         >
-          <View style={[styles.avatarInner, { backgroundColor: visual.bg }]}>
-            {persona.avatar_url ? (
-              <Image
-                source={{ uri: persona.avatar_url }}
-                style={styles.avatarImg}
-              />
-            ) : (
-              <Text style={styles.avatarEmoji}>{visual.emoji}</Text>
-            )}
-          </View>
+          <SilhouetteAvatar
+            gender={silhouetteGender}
+            accent={visual.accent}
+            size={132}
+          />
         </View>
       </View>
 
       {/* ── Headline ── */}
       <View style={styles.textBlock}>
         <Text style={styles.greeting}>
-          <Text style={{ color: visual.accent }}>{persona.name}</Text>
+          <Text style={{ color: visual.accent }}>{persona.archetype}</Text>
           <Text style={styles.greetingNeutral}> quer trocar uma ideia</Text>
         </Text>
         <Text style={styles.tagline}>{visual.tagline}</Text>
@@ -187,22 +187,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.7,
     shadowRadius: 16,
     elevation: SIZES.elevation.lg,
-  },
-  avatarInner: {
-    width: 132,
-    height: 132,
-    borderRadius: 66,
-    justifyContent: "center",
-    alignItems: "center",
-    overflow: "hidden",
-  },
-  avatarImg: {
-    width: 132,
-    height: 132,
-    borderRadius: 66,
-  },
-  avatarEmoji: {
-    fontSize: 72,
   },
 
   textBlock: {

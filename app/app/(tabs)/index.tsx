@@ -31,6 +31,7 @@ import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
 import PiqueSurge from "../../components/PiqueSurge";
 import SwipeCard, { CARD_W, CARD_H } from "../../components/SwipeCard";
 import AiTeaserCard, { type AiTeaserData } from "../../components/AiTeaserCard";
+import { type SilhouetteGender } from "../../components/SilhouetteAvatar";
 import PressableScale from "../../components/PressableScale";
 
 // ─── Haptics (graceful degradation) ────────────────────────
@@ -287,6 +288,7 @@ export default function APista() {
   // do teaser. Carregada 1x no mount e reusada. Se user troca de
   // plano, proxima sessao pega update via useFocusEffect.
   const [aiTeaserPool, setAiTeaserPool] = useState<AiTeaserData[]>([]);
+  const [teaserSilhouette, setTeaserSilhouette] = useState<SilhouetteGender>(null);
   // Dismissed na sessao atual (ephemeral — nao persiste).
   // Evita que o user veja o mesmo convite 3x seguidas ao skipar.
   const dismissedTeasers = useRef<Set<string>>(new Set());
@@ -366,19 +368,26 @@ export default function APista() {
       });
   }, [user]);
 
-  // ── AI teaser pool: carrega personas 1x pra uso nos convites ──
+  // ── AI teaser pool: carrega personas + preference pra silhueta ──
   useEffect(() => {
     if (!user) return;
-    supabase.rpc("get_ai_personas_for_feed").then(({ data }) => {
-      if (!Array.isArray(data)) return;
-      const pool: AiTeaserData[] = data.map((p: any) => ({
-        slug:        p.slug,
-        user_id:     p.user_id,
-        name:        p.name,
-        avatar_url:  p.avatar_url,
-        is_unlocked: Boolean(p.is_unlocked),
-      }));
-      setAiTeaserPool(pool);
+    Promise.all([
+      supabase.rpc("get_ai_personas_for_feed"),
+      supabase.from("users").select("preference").eq("id", user.id).single(),
+    ]).then(([{ data: personasData }, { data: userData }]) => {
+      if (Array.isArray(personasData)) {
+        const pool: AiTeaserData[] = personasData.map((p: any) => ({
+          slug:        p.slug,
+          user_id:     p.user_id,
+          archetype:   p.archetype,
+          is_unlocked: Boolean(p.is_unlocked),
+        }));
+        setAiTeaserPool(pool);
+      }
+      const pref = (userData as any)?.preference ?? null;
+      setTeaserSilhouette(
+        pref === "male" || pref === "female" || pref === "non_binary" ? pref : null,
+      );
     });
   }, [user?.id]);
 
@@ -1011,6 +1020,7 @@ export default function APista() {
           <AiTeaserCard
             key={current.id}
             persona={current.teaser}
+            silhouetteGender={teaserSilhouette}
             onOpen={() => handleTeaserOpen(current.teaser)}
             onSkip={() => handleTeaserSkip(current.teaser)}
           />

@@ -1,10 +1,19 @@
 /**
  * ResenhIA — Lounge VIP de Chat com Agente IA
- *
  * Rota: /resenhia/[id]
  *
- * O "Backstage" antes da pista principal. Visual imersivo e premium
- * que deixa claro: aqui é um esquenta com IA, não com uma pessoa real.
+ * REFATOR FASE 7 (2026-04-11):
+ *  • Nome da IA é DINÂMICO: sorteado em runtime baseado em
+ *    users.preference (e em chosen_gender quando preference='other').
+ *  • Avatar = SilhouetteAvatar (sem rosto, gera mistério).
+ *  • Modal de escolha de gênero quando user.preference='other'
+ *    e ainda não existe chat (1× por persona, fica persistido
+ *    em ai_chats.chosen_gender).
+ *  • Persona resolvida (nome + gênero) vem do retorno do
+ *    chat-with-ai e fica em estado local pra reuso.
+ *
+ * Defense-in-depth: gating do plano + redirect pro paywall em
+ * 3 momentos (load, send, mid-session).
  */
 
 import { useEffect, useRef, useState, useCallback } from "react";
@@ -28,7 +37,7 @@ import {
   StyleSheet,
   SafeAreaView,
   Alert,
-  Image,
+  Modal,
   Dimensions,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -36,43 +45,38 @@ import { GlassView } from "expo-glass-effect";
 import { useAuth } from "../../lib/AuthProvider";
 import { supabase } from "../../lib/supabase";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
+import SilhouetteAvatar, {
+  type SilhouetteGender,
+} from "../../components/SilhouetteAvatar";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const { width: SCREEN_W } = Dimensions.get("window");
 const MAX_W = Math.min(SCREEN_W, 480);
 
-const PERSONA_STYLE: Record<
-  string,
-  { emoji: string; bg: string; accent: string }
-> = {
-  "00000000-0000-0000-0000-000000000a01": {
-    emoji: "🌹",
-    bg: "#3D1A2A",
-    accent: "#C2697A",
-  },
-  "00000000-0000-0000-0000-000000000a02": {
-    emoji: "💜",
-    bg: "#1A1A3D",
-    accent: "#7C3AED",
-  },
-  "00000000-0000-0000-0000-000000000a03": {
-    emoji: "🔥",
-    bg: "#3D2A1A",
-    accent: "#F59E0B",
-  },
+// Visual estético por persona (slug → cor + bg)
+const PERSONA_STYLE: Record<string, { bg: string; accent: string }> = {
+  a01: { bg: "#3D1A2A", accent: "#C2697A" },
+  a02: { bg: "#1A1A3D", accent: "#7C3AED" },
+  a03: { bg: "#3D2A1A", accent: "#F59E0B" },
 };
-const DEFAULT_STYLE = { emoji: "✨", bg: "#1A1A20", accent: COLORS.primary };
+const DEFAULT_STYLE = { bg: "#1A1A20", accent: COLORS.primary };
+
+// Mapping de gender_type → silhueta. 'other' nunca chega aqui
+// (é só preferência do user, não identidade da IA).
+function genderToSilhouette(g: string | null): SilhouetteGender {
+  if (g === "male" || g === "female" || g === "non_binary") return g;
+  return null;
+}
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type AiPersona = {
   user_id: string;
-  name: string;
-  display_name: string;
+  slug: string;
+  archetype: string;
   tagline: string;
   personality_tags: string[];
-  avatar_url: string | null;
 };
 
 type ChatMessage = {
@@ -82,15 +86,14 @@ type ChatMessage = {
   created_at: string;
 };
 
+type ResolvedPersona = {
+  name: string;
+  gender: SilhouetteGender;
+};
+
 // ─── Typing Dots (Reanimated) ─────────────────────────────────────────────────
 
-function TypingDot({
-  delay,
-  accent,
-}: {
-  delay: number;
-  accent: string;
-}) {
+function TypingDot({ delay, accent }: { delay: number; accent: string }) {
   const translateY = useSharedValue(0);
 
   useEffect(() => {
@@ -113,22 +116,12 @@ function TypingDot({
 
   return (
     <Animated.View
-      style={[
-        styles.typingDot,
-        { backgroundColor: accent },
-        animStyle,
-      ]}
+      style={[styles.typingDot, { backgroundColor: accent }, animStyle]}
     />
   );
 }
 
-function TypingIndicator({
-  name,
-  accent,
-}: {
-  name: string;
-  accent: string;
-}) {
+function TypingIndicator({ name, accent }: { name: string; accent: string }) {
   return (
     <View style={styles.typingRow}>
       <View style={[styles.typingBubble, { borderColor: accent + "33" }]}>
@@ -141,6 +134,75 @@ function TypingIndicator({
   );
 }
 
+// ─── Gender Choice Modal ──────────────────────────────────────────────────────
+//
+// Aparece quando user.preference='other' (Todos) e ainda não há
+// chat criado. Usuário escolhe entre 3 opções (sem free text —
+// pre-programado, regra do memory: feedback_ux_innovation).
+
+function GenderChoiceModal({
+  visible,
+  accent,
+  onPick,
+  onCancel,
+}: {
+  visible: boolean;
+  accent: string;
+  onPick: (gender: "male" | "female" | "non_binary") => void;
+  onCancel: () => void;
+}) {
+  const options: Array<{
+    value: "male" | "female" | "non_binary";
+    label: string;
+    silhouette: SilhouetteGender;
+  }> = [
+    { value: "male", label: "Homem", silhouette: "male" },
+    { value: "female", label: "Mulher", silhouette: "female" },
+    { value: "non_binary", label: "Não-binárie", silhouette: "non_binary" },
+  ];
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onCancel}
+    >
+      <View style={styles.modalBackdrop}>
+        <View style={styles.modalCard}>
+          <Text style={styles.modalTitle}>Com quem você quer treinar?</Text>
+          <Text style={styles.modalSub}>
+            Escolha o gênero da IA para esta conversa.{"\n"}
+            Você pode trocar a qualquer momento começando uma nova.
+          </Text>
+
+          <View style={styles.modalOptions}>
+            {options.map((opt) => (
+              <TouchableOpacity
+                key={opt.value}
+                style={[styles.modalOption, { borderColor: accent + "44" }]}
+                onPress={() => onPick(opt.value)}
+                activeOpacity={0.8}
+              >
+                <SilhouetteAvatar
+                  gender={opt.silhouette}
+                  accent={accent}
+                  size={64}
+                />
+                <Text style={styles.modalOptionLabel}>{opt.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <TouchableOpacity style={styles.modalCancel} onPress={onCancel}>
+            <Text style={styles.modalCancelText}>Cancelar</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function ResenhIAScreen() {
@@ -149,6 +211,13 @@ export default function ResenhIAScreen() {
   const router = useRouter();
 
   const [persona, setPersona] = useState<AiPersona | null>(null);
+  const [resolved, setResolved] = useState<ResolvedPersona | null>(null);
+  const [userPreference, setUserPreference] = useState<string | null>(null);
+  const [chosenGender, setChosenGender] = useState<
+    "male" | "female" | "non_binary" | null
+  >(null);
+  const [showGenderModal, setShowGenderModal] = useState(false);
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatId, setChatId] = useState<string | null>(null);
   const [inputText, setInputText] = useState("");
@@ -161,7 +230,7 @@ export default function ResenhIAScreen() {
   const [buyingStamina, setBuyingStamina] = useState(false);
 
   const flatListRef = useRef<FlatList>(null);
-  const visual = PERSONA_STYLE[personaId ?? ""] ?? DEFAULT_STYLE;
+  const visual = persona ? PERSONA_STYLE[persona.slug] ?? DEFAULT_STYLE : DEFAULT_STYLE;
 
   // ── Load ─────────────────────────────────────────────────────────────────
 
@@ -173,15 +242,16 @@ export default function ResenhIAScreen() {
   async function loadData() {
     setLoading(true);
 
-    // Defense-in-depth: cota + gating ANTES de qualquer coisa.
-    // Se a persona está bloqueada pelo plano, redireciona pro paywall
-    // sem mostrar nada da conversa. O backend (046) garante que o Edge
-    // Function também bloqueia, mas a UX tem que ser imediata.
+    // 1. Defense-in-depth: cota + tier gating ANTES de qualquer coisa.
     const { data: quotaData } = await supabase.rpc("check_ai_quota", {
       p_persona_id: personaId,
     });
 
-    if (quotaData && quotaData.success === false && quotaData.error === "persona_locked") {
+    if (
+      quotaData &&
+      quotaData.success === false &&
+      quotaData.error === "persona_locked"
+    ) {
       const tier = quotaData.required_tier ?? "super";
       const slug = quotaData.slug ?? "";
       router.replace(
@@ -190,28 +260,51 @@ export default function ResenhIAScreen() {
       return;
     }
 
-    const { data: personas } = await supabase.rpc("get_ai_personas_for_feed");
+    // 2. Carrega persona (arquétipo + tagline + tags) + preferência do user
+    const [{ data: personas }, { data: userRow }] = await Promise.all([
+      supabase.rpc("get_ai_personas_for_feed"),
+      supabase.from("users").select("preference").eq("id", user!.id).single(),
+    ]);
+
     const found = (personas ?? []).find(
       (p: AiPersona) => p.user_id === personaId
     );
-    if (found) setPersona(found);
+    if (found) setPersona(found as AiPersona);
 
+    const pref = (userRow as any)?.preference ?? null;
+    setUserPreference(pref);
+
+    // 3. Carrega chat existente (se houver) — inclui resolved_name/gender
     const { data: chatData } = await supabase
       .from("ai_chats")
-      .select("id")
+      .select("id, resolved_name, resolved_gender, chosen_gender")
       .eq("persona_id", personaId)
       .maybeSingle();
 
     if (chatData?.id) {
       setChatId(chatData.id);
+      setResolved({
+        name: chatData.resolved_name,
+        gender: genderToSilhouette(chatData.resolved_gender),
+      });
+      if (chatData.chosen_gender) {
+        setChosenGender(
+          chatData.chosen_gender as "male" | "female" | "non_binary"
+        );
+      }
+
       const { data: msgs } = await supabase
         .from("ai_messages")
         .select("id, role, content, created_at")
         .eq("chat_id", chatData.id)
         .order("created_at", { ascending: true });
       if (msgs) setMessages(msgs as ChatMessage[]);
+    } else if (pref === "other") {
+      // 4. Sem chat + user "Todos" → precisa escolher gênero antes
+      setShowGenderModal(true);
     }
 
+    // 5. Quota
     if (quotaData && quotaData.success !== false) {
       const used = quotaData.used ?? 0;
       const limit = quotaData.daily_limit ?? 15;
@@ -221,11 +314,32 @@ export default function ResenhIAScreen() {
     setLoading(false);
   }
 
+  // ── Modal handlers ────────────────────────────────────────────────────────
+
+  const handleGenderPick = useCallback(
+    (g: "male" | "female" | "non_binary") => {
+      setChosenGender(g);
+      setShowGenderModal(false);
+    },
+    []
+  );
+
+  const handleGenderCancel = useCallback(() => {
+    setShowGenderModal(false);
+    router.back();
+  }, [router]);
+
   // ── Send ──────────────────────────────────────────────────────────────────
 
   const handleSend = useCallback(async () => {
     const trimmed = inputText.trim();
     if (!trimmed || sending || !personaId) return;
+
+    // Trava: user='other' precisa ter escolhido antes
+    if (userPreference === "other" && !chosenGender && !chatId) {
+      setShowGenderModal(true);
+      return;
+    }
 
     const tempId = `temp-${Date.now()}`;
     const userMsg: ChatMessage = {
@@ -242,7 +356,15 @@ export default function ResenhIAScreen() {
 
     try {
       const res = await supabase.functions.invoke("chat-with-ai", {
-        body: { persona_id: personaId, message: trimmed, chat_id: chatId },
+        body: {
+          persona_id: personaId,
+          message: trimmed,
+          chat_id: chatId,
+          // Backend só usa chosen_gender ao criar o chat. Em chats
+          // existentes, o resolved_gender persistido manda — então
+          // mandar sempre é seguro.
+          chosen_gender: chosenGender,
+        },
       });
 
       if (res.error) throw new Error(res.error.message ?? "Erro ao enviar");
@@ -267,7 +389,6 @@ export default function ResenhIAScreen() {
           return;
         }
 
-        // Se o plano expirou no meio da sessão, leva pro paywall
         if (data?.error_code === "persona_locked") {
           const tier = data?.required_tier ?? "super";
           const slug = data?.slug ?? "";
@@ -279,10 +400,27 @@ export default function ResenhIAScreen() {
           return;
         }
 
+        if (data?.error_code === "gender_choice_required") {
+          // Edge case: backend pediu escolha de gênero — abre modal
+          setMessages((prev) => prev.filter((m) => m.id !== tempId));
+          setSending(false);
+          setShowGenderModal(true);
+          return;
+        }
+
         throw new Error(data?.error ?? "Erro desconhecido");
       }
 
       if (data.chat_id && !chatId) setChatId(data.chat_id);
+
+      // Captura persona resolvida (vem na primeira resposta, mas
+      // tá presente em todas — backend é idempotente)
+      if (data.persona?.resolved_name) {
+        setResolved({
+          name: data.persona.resolved_name,
+          gender: genderToSilhouette(data.persona.resolved_gender ?? null),
+        });
+      }
 
       setMessages((prev) => {
         const updated = prev.map((m) =>
@@ -304,14 +442,24 @@ export default function ResenhIAScreen() {
         setRemainingQuota({ remaining: limit - used, limit });
       }
 
-      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 150);
+      setTimeout(
+        () => flatListRef.current?.scrollToEnd({ animated: true }),
+        150
+      );
     } catch (err: any) {
       Alert.alert("Ops", err.message ?? "Não foi possível enviar a mensagem.");
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
     } finally {
       setSending(false);
     }
-  }, [inputText, sending, personaId, chatId]);
+  }, [
+    inputText,
+    sending,
+    personaId,
+    chatId,
+    chosenGender,
+    userPreference,
+  ]);
 
   // ── Buy stamina ───────────────────────────────────────────────────────────
 
@@ -339,6 +487,8 @@ export default function ResenhIAScreen() {
   }, [personaId]);
 
   // ── Render bubble ─────────────────────────────────────────────────────────
+
+  const aiDisplayName = resolved?.name ?? persona?.archetype ?? "IA";
 
   const renderMessage = useCallback(
     ({ item }: { item: ChatMessage }) => {
@@ -368,25 +518,21 @@ export default function ResenhIAScreen() {
                   </Text>
                 </View>
                 <Text style={[styles.bubbleAiName, { color: visual.accent }]}>
-                  {persona?.name ?? "IA"}
+                  {aiDisplayName}
                 </Text>
               </View>
             )}
-            <Text
-              style={[styles.bubbleText, isUser && styles.bubbleTextUser]}
-            >
+            <Text style={[styles.bubbleText, isUser && styles.bubbleTextUser]}>
               {item.content}
             </Text>
-            <Text
-              style={[styles.bubbleTime, isUser && styles.bubbleTimeUser]}
-            >
+            <Text style={[styles.bubbleTime, isUser && styles.bubbleTimeUser]}>
               {formatTime(item.created_at)}
             </Text>
           </View>
         </View>
       );
     },
-    [persona, visual]
+    [visual, aiDisplayName]
   );
 
   // ── Loading ───────────────────────────────────────────────────────────────
@@ -404,10 +550,19 @@ export default function ResenhIAScreen() {
 
   const quotaExceeded =
     remainingQuota !== null && remainingQuota.remaining <= 0;
-  const staminaPct =
-    remainingQuota
-      ? Math.max(0, remainingQuota.remaining / remainingQuota.limit)
-      : 1;
+  const staminaPct = remainingQuota
+    ? Math.max(0, remainingQuota.remaining / remainingQuota.limit)
+    : 1;
+
+  // Silhueta a exibir: se já temos resolved → usa o gênero resolvido.
+  // Senão (chat novo, user com preference definida) → usa preference.
+  // Senão (user 'other' sem escolha) → neutra.
+  const headerSilhouette: SilhouetteGender =
+    resolved?.gender ??
+    (chosenGender ? genderToSilhouette(chosenGender) : null) ??
+    (userPreference && userPreference !== "other"
+      ? genderToSilhouette(userPreference)
+      : null);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -420,10 +575,7 @@ export default function ResenhIAScreen() {
           ]}
         />
         <View
-          style={[
-            styles.bgGlowBottom,
-            { backgroundColor: COLORS.primary },
-          ]}
+          style={[styles.bgGlowBottom, { backgroundColor: COLORS.primary }]}
         />
       </View>
 
@@ -437,7 +589,6 @@ export default function ResenhIAScreen() {
           glassEffectStyle="regular"
           style={[styles.header, { backgroundColor: "rgba(10,10,14,0.88)" }]}
         >
-          {/* ResenhIA wordmark */}
           <View style={styles.headerWordmark}>
             <Text style={styles.wordmarkText}>Resenh</Text>
             <Text style={[styles.wordmarkIA, { color: COLORS.primaryLight }]}>
@@ -454,41 +605,32 @@ export default function ResenhIAScreen() {
               <Text style={styles.backIcon}>←</Text>
             </TouchableOpacity>
 
-            {/* Avatar with glow ring */}
-            <View style={styles.avatarWrap}>
-              <View
-                style={[
-                  styles.avatarGlowRing,
-                  {
-                    borderColor: visual.accent,
-                    shadowColor: visual.accent,
-                  },
-                ]}
-              >
-                <View
-                  style={[styles.avatarInner, { backgroundColor: visual.bg }]}
-                >
-                  {persona?.avatar_url ? (
-                    <Image
-                      source={{ uri: persona.avatar_url }}
-                      style={styles.avatarImg}
-                    />
-                  ) : (
-                    <Text style={styles.avatarEmoji}>{visual.emoji}</Text>
-                  )}
-                </View>
-              </View>
+            {/* Silhueta com glow ring */}
+            <View
+              style={[
+                styles.avatarGlowRing,
+                {
+                  borderColor: visual.accent,
+                  shadowColor: visual.accent,
+                },
+              ]}
+            >
+              <SilhouetteAvatar
+                gender={headerSilhouette}
+                accent={visual.accent}
+                size={42}
+              />
             </View>
 
             {/* Name + status */}
             <View style={styles.headerInfo}>
               <Text style={styles.headerName} numberOfLines={1}>
-                {persona?.name ?? "Agente IA"}
+                {aiDisplayName}
               </Text>
               <Text
                 style={[styles.headerStatus, { color: COLORS.primaryLight }]}
               >
-                ResenhIA Ativa 🟢
+                {persona?.archetype ?? "ResenhIA"} 🟢
               </Text>
             </View>
 
@@ -506,7 +648,7 @@ export default function ResenhIAScreen() {
           </View>
         </GlassView>
 
-        {/* ── Disclaimer ── */}
+        {/* ── Disclaimer (legal/ético) ── */}
         <View style={styles.disclaimer}>
           <Text style={styles.disclaimerText}>
             🎭 Agente de IA — nenhuma pessoa real está envolvida nesta conversa
@@ -524,22 +666,27 @@ export default function ResenhIAScreen() {
           onContentSizeChange={() =>
             flatListRef.current?.scrollToEnd({ animated: false })
           }
-          ListEmptyComponent={<EmptyState persona={persona} visual={visual} />}
+          ListEmptyComponent={
+            <EmptyState
+              persona={persona}
+              visual={visual}
+              silhouette={headerSilhouette}
+              displayName={aiDisplayName}
+            />
+          }
         />
 
         {/* ── Typing indicator ── */}
         {sending && (
-          <TypingIndicator
-            name={persona?.name ?? "IA"}
-            accent={visual.accent}
-          />
+          <TypingIndicator name={aiDisplayName} accent={visual.accent} />
         )}
 
         {/* ── Quota exceeded banner ── */}
         {quotaExceeded && (
           <View style={styles.quotaBanner}>
             <Text style={styles.quotaBannerText}>
-              🪫 Stamina esgotada ({remainingQuota!.limit}/{remainingQuota!.limit} mensagens usadas)
+              🪫 Stamina esgotada ({remainingQuota!.limit}/
+              {remainingQuota!.limit} mensagens usadas)
             </Text>
             <TouchableOpacity
               style={[styles.staminaBtn, { backgroundColor: visual.accent }]}
@@ -568,14 +715,15 @@ export default function ResenhIAScreen() {
                   style={[
                     styles.staminaCount,
                     {
-                      color: staminaPct > 0.3 ? COLORS.textSecondary : COLORS.error,
+                      color:
+                        staminaPct > 0.3 ? COLORS.textSecondary : COLORS.error,
                     },
                   ]}
                 >
-                  {remainingQuota.remaining}/{remainingQuota.limit} mensagens restantes
+                  {remainingQuota.remaining}/{remainingQuota.limit} mensagens
+                  restantes
                 </Text>
               </Text>
-              {/* Thin progress bar */}
               <View style={styles.staminaBar}>
                 <View
                   style={[
@@ -591,12 +739,15 @@ export default function ResenhIAScreen() {
             </View>
           )}
 
-          {/* Input row */}
           <View style={styles.inputRow}>
             <TextInput
               style={[
                 styles.input,
-                { borderColor: quotaExceeded ? COLORS.border : visual.accent + "44" },
+                {
+                  borderColor: quotaExceeded
+                    ? COLORS.border
+                    : visual.accent + "44",
+                },
               ]}
               value={inputText}
               onChangeText={setInputText}
@@ -630,6 +781,14 @@ export default function ResenhIAScreen() {
           </View>
         </View>
       </KeyboardAvoidingView>
+
+      {/* ── Gender Choice Modal ── */}
+      <GenderChoiceModal
+        visible={showGenderModal}
+        accent={visual.accent}
+        onPick={handleGenderPick}
+        onCancel={handleGenderCancel}
+      />
     </SafeAreaView>
   );
 }
@@ -639,23 +798,23 @@ export default function ResenhIAScreen() {
 function EmptyState({
   persona,
   visual,
+  silhouette,
+  displayName,
 }: {
   persona: AiPersona | null;
-  visual: { emoji: string; bg: string; accent: string };
+  visual: { bg: string; accent: string };
+  silhouette: SilhouetteGender;
+  displayName: string;
 }) {
   return (
     <View style={styles.empty}>
-      <View style={[styles.emptyAvatarWrap, { backgroundColor: visual.bg }]}>
-        <Text style={styles.emptyEmoji}>{visual.emoji}</Text>
-        <View
-          style={[styles.emptyAiBadge, { backgroundColor: visual.accent }]}
-        >
+      <View style={styles.emptyAvatarWrap}>
+        <SilhouetteAvatar gender={silhouette} accent={visual.accent} size={120} />
+        <View style={[styles.emptyAiBadge, { backgroundColor: visual.accent }]}>
           <Text style={styles.emptyAiBadgeText}>AI</Text>
         </View>
       </View>
-      <Text style={styles.emptyTitle}>
-        {persona?.name ?? "A IA"} está aqui!
-      </Text>
+      <Text style={styles.emptyTitle}>{displayName} está aqui!</Text>
       <Text style={styles.emptySubtitle}>
         {persona?.tagline ?? "Seu esquenta começa agora"} ✨
       </Text>
@@ -782,40 +941,20 @@ const styles = StyleSheet.create({
     fontWeight: TYPOGRAPHY.weight.bold,
   },
 
-  // Avatar with glow ring
-  avatarWrap: {
-    position: "relative",
-    alignItems: "center",
-    justifyContent: "center",
-  },
   avatarGlowRing: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
     borderWidth: 2,
     padding: 2,
-    // Glow via shadow
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.7,
     shadowRadius: 8,
     elevation: SIZES.elevation.md,
     alignItems: "center",
     justifyContent: "center",
-  },
-  avatarInner: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    justifyContent: "center",
-    alignItems: "center",
     overflow: "hidden",
   },
-  avatarImg: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-  },
-  avatarEmoji: { fontSize: 20 },
 
   headerInfo: { flex: 1 },
   headerName: {
@@ -881,15 +1020,11 @@ const styles = StyleSheet.create({
     borderRadius: SIZES.radius.lg,
     padding: SIZES.padding.sm + 2,
   },
-
-  // User bubble: chumbo escuro, limpo
   bubbleUser: {
     alignSelf: "flex-end",
     backgroundColor: COLORS.surfaceHigh,
     borderBottomRightRadius: SIZES.radius.xs,
   },
-
-  // AI bubble: com borda esquerda grossa — "resposta de sistema inteligente"
   bubbleAi: {
     alignSelf: "flex-start",
     backgroundColor: COLORS.surface,
@@ -1015,11 +1150,7 @@ const styles = StyleSheet.create({
     paddingBottom: Platform.OS === "ios" ? SIZES.padding.md : SIZES.padding.sm,
     gap: SIZES.gap.xs,
   },
-
-  // Stamina row
-  staminaRow: {
-    gap: 4,
-  },
+  staminaRow: { gap: 4 },
   staminaLabel: {
     fontSize: SIZES.font.xs,
     color: COLORS.textDisabled,
@@ -1038,7 +1169,6 @@ const styles = StyleSheet.create({
     borderRadius: 1,
   },
 
-  // Input row
   inputRow: {
     flexDirection: "row",
     alignItems: "flex-end",
@@ -1078,15 +1208,9 @@ const styles = StyleSheet.create({
     gap: SIZES.gap.md,
   },
   emptyAvatarWrap: {
-    width: SIZES.component.avatarXl,
-    height: SIZES.component.avatarXl,
-    borderRadius: SIZES.component.avatarXl / 2,
-    justifyContent: "center",
-    alignItems: "center",
     position: "relative",
     marginBottom: SIZES.gap.sm,
   },
-  emptyEmoji: { fontSize: 48 },
   emptyAiBadge: {
     position: "absolute",
     bottom: 4,
@@ -1134,5 +1258,70 @@ const styles = StyleSheet.create({
     color: COLORS.textDisabled,
     marginTop: SIZES.gap.sm,
     fontStyle: "italic",
+  },
+
+  // ── Gender Choice Modal ───────────────────────────────────────────────────
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.85)",
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: SIZES.padding.lg,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 400,
+    backgroundColor: COLORS.surface,
+    borderRadius: SIZES.radius.xl,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: SIZES.padding.lg,
+    alignItems: "center",
+    gap: SIZES.gap.md,
+  },
+  modalTitle: {
+    fontSize: SIZES.font.lg,
+    fontWeight: TYPOGRAPHY.weight.extraBold,
+    color: COLORS.text,
+    textAlign: "center",
+  },
+  modalSub: {
+    fontSize: SIZES.font.sm,
+    color: COLORS.textSecondary,
+    textAlign: "center",
+    lineHeight: 19,
+  },
+  modalOptions: {
+    flexDirection: "row",
+    gap: SIZES.gap.sm,
+    marginTop: SIZES.gap.sm,
+    flexWrap: "wrap",
+    justifyContent: "center",
+  },
+  modalOption: {
+    width: 96,
+    paddingVertical: SIZES.padding.sm,
+    paddingHorizontal: 4,
+    borderRadius: SIZES.radius.lg,
+    borderWidth: 1,
+    backgroundColor: COLORS.surfaceHigh,
+    alignItems: "center",
+    gap: 8,
+  },
+  modalOptionLabel: {
+    fontSize: SIZES.font.xs,
+    color: COLORS.text,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+    textAlign: "center",
+  },
+  modalCancel: {
+    paddingVertical: SIZES.padding.sm,
+    paddingHorizontal: SIZES.padding.lg,
+    marginTop: SIZES.gap.sm,
+  },
+  modalCancelText: {
+    fontSize: SIZES.font.sm,
+    color: COLORS.textSecondary,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
   },
 });

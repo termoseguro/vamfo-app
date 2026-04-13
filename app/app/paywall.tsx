@@ -107,19 +107,20 @@ const REASON_TITLE: Record<string, { title: string; sub: string }> = {
   },
 };
 
-/* Copy especifica de cada persona IA — quando feature=ai_persona_XX */
+/* Copy especifica de cada persona IA — quando feature=ai_persona_XX.
+ * Fase 7: sem nomes humanos hardcoded — usa arquétipo. */
 const AI_PERSONA_COPY: Record<
   string,
   { title: string; sub: string; tier: "super" | "max" }
 > = {
   a02: {
-    title: "Conheca a Maya 💜",
-    sub:   "A melhor amiga virtual que te ajuda a planejar o proximo encontro — disponivel no Super.",
+    title: "A Parceira te espera 💜",
+    sub:   "Sua companheira virtual pra planejar o proximo encontro — disponivel no Super.",
     tier:  "super",
   },
   a03: {
-    title: "A Valentina ta te esperando 🔥",
-    sub:   "A ousada do lounge VAMFO. Conversas sem filtro, so no plano Max.",
+    title: "A Ousada ta chamando 🔥",
+    sub:   "Conversas sem filtro no lounge VAMFO. So no plano Max.",
     tier:  "max",
   },
 };
