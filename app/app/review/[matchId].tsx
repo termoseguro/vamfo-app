@@ -1,41 +1,82 @@
+/**
+ * review/[matchId].tsx — Reviews Lulu 2.0
+ * ─────────────────────────────────────────────────────────────
+ * Tela de avaliação pós-encontro. Evolução da v1 com:
+ *  • Nota geral (stars 1-5) — legado mantido
+ *  • 4 ratings de categoria (educação, segurança, fidelidade foto, vibe)
+ *  • Hashtags positivas e de alerta (pré-programadas)
+ *  • Auto-moderação via trigger no backend (nota < 3 → pending)
+ *
+ * Princípio: tags pré-programadas only. Sem free text (lição Lulu).
+ */
+
 import { useEffect, useState } from "react";
 import {
   View, Text, TouchableOpacity, StyleSheet,
   SafeAreaView, ScrollView, ActivityIndicator, Alert,
+  Dimensions,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useAuth } from "../../lib/AuthProvider";
 import { supabase } from "../../lib/supabase";
-import { COLORS } from "../../lib/theme";
+import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
 
-// ── Tags pré-programadas ──────────────────────────────────────
-const POSITIVE_TAGS = [
-  "Pontual", "Boa conversa", "Respeitoso/a", "Divertido/a",
-  "Exatamente como nas fotos", "Faria de novo", "Ótima energia",
-  "Educado/a", "Autêntico/a", "Me senti seguro/a", "Cheiroso/a 😄",
-  "Gentleman / Lady", "Boa vibe", "Animado/a", "Parceiro/a de papo",
-  "Criativo/a", "Atencioso/a", "Muito gato/gata", "Surpresa positiva",
+// ─── Hashtags pré-programadas ────────────────────────────────────
+const HASHTAGS_POSITIVES = [
+  "#Respeitoso", "#BomPapo", "#Pontual", "#Divertido",
+  "#FielAsFotos", "#FariaDeNovo", "#OtimaEnergia",
+  "#Educado", "#Autentico", "#MeSentiSegura",
+  "#Cheiroso", "#GentlemanLady", "#BoaVibe", "#Atencioso",
+  "#SurpresaPositiva", "#Criativo",
 ];
 
-const NEGATIVE_TAGS = [
-  "Diferente das fotos", "Desrespeitoso/a", "Atrasou muito",
-  "Má higiene", "Mau humor", "Não respeitou limites",
-  "Fotos antigas/enganosas", "Sumiu no dia", "Sem química",
-  "Sem assunto", "Pediu para ir embora", "Constrangedor/a",
-  "Arrogante", "No telemóvel o tempo todo", "Surpresa negativa",
+const HASHTAGS_ALERTS = [
+  "#DiferenteDasFotos", "#Desrespeitoso", "#AtrasouMuito",
+  "#MaHigiene", "#NaoRespeitouLimites", "#FotosAntigas",
+  "#SumiuNoDia", "#SemQuimica", "#Constrangedor",
+  "#Arrogante", "#NoTelefoneOTempoTodo", "#SurpresaNegativa",
 ];
+
+// ─── Category labels ─────────────────────────────────────────────
+const CATEGORIES = [
+  { key: "educacao" as const, label: "Educação e respeito", emoji: "🤝" },
+  { key: "seguranca" as const, label: "Segurança e conforto", emoji: "🛡️" },
+  { key: "fidelidade" as const, label: "Fidelidade às fotos", emoji: "📷" },
+  { key: "vibe" as const, label: "Vibe e energia", emoji: "✨" },
+];
+
+type CatKey = "educacao" | "seguranca" | "fidelidade" | "vibe";
+
+const { width: SCREEN_W } = Dimensions.get("window");
+const MAX_W = Math.min(SCREEN_W, 480);
+
+// ─── Star labels ─────────────────────────────────────────────────
+const STAR_LABELS = ["", "Muito ruim", "Ruim", "Ok", "Bom!", "Incrível! 🔥"];
 
 export default function Review() {
   const { matchId } = useLocalSearchParams<{ matchId: string }>();
   const { user } = useAuth();
   const router = useRouter();
 
-  const [otherName, setOtherName]       = useState("");
-  const [loading, setLoading]           = useState(true);
+  const [otherName, setOtherName]             = useState("");
+  const [loading, setLoading]                 = useState(true);
   const [alreadyReviewed, setAlreadyReviewed] = useState(false);
-  const [submitting, setSubmitting]     = useState(false);
-  const [stars, setStars]               = useState(0);
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [submitting, setSubmitting]           = useState(false);
+
+  // Overall
+  const [stars, setStars] = useState(0);
+
+  // Category ratings
+  const [catRatings, setCatRatings] = useState<Record<CatKey, number>>({
+    educacao: 0,
+    seguranca: 0,
+    fidelidade: 0,
+    vibe: 0,
+  });
+
+  // Hashtags
+  const [selectedPositives, setSelectedPositives] = useState<string[]>([]);
+  const [selectedAlerts, setSelectedAlerts]       = useState<string[]>([]);
 
   useEffect(() => {
     if (!matchId || !user) return;
@@ -74,27 +115,47 @@ export default function Review() {
     setLoading(false);
   }
 
-  function toggleTag(tag: string) {
-    setSelectedTags((prev) =>
-      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
-    );
+  function setCatRating(key: CatKey, val: number) {
+    setCatRatings((prev) => ({ ...prev, [key]: val }));
   }
 
-  async function handleSubmit() {
-    if (stars === 0) {
-      Alert.alert("Avaliação", "Escolha quantas estrelas você dá para esse encontro.");
-      return;
+  function toggleHashtag(tag: string, type: "positive" | "alert") {
+    if (type === "positive") {
+      setSelectedPositives((prev) =>
+        prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+      );
+    } else {
+      setSelectedAlerts((prev) =>
+        prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+      );
     }
-    if (selectedTags.length === 0) {
-      Alert.alert("Avaliação", "Selecione pelo menos uma tag.");
+  }
+
+  const allCatsFilled = Object.values(catRatings).every((v) => v > 0);
+  const hasAnyHashtag = selectedPositives.length > 0 || selectedAlerts.length > 0;
+  const canSubmit = stars > 0 && allCatsFilled && hasAnyHashtag;
+
+  async function handleSubmit() {
+    if (!canSubmit) {
+      Alert.alert("Avaliação", "Preencha a nota geral, as 4 categorias e pelo menos uma hashtag.");
       return;
     }
 
     setSubmitting(true);
+
+    // Build legacy tags array from hashtags for backwards compat
+    const legacyTags = [...selectedPositives, ...selectedAlerts];
+
     const { data, error } = await supabase.rpc("submit_review", {
       p_match_id: matchId,
       p_stars: stars,
-      p_tags: selectedTags,
+      p_tags: legacyTags,
+      p_rating_educacao: catRatings.educacao,
+      p_rating_seguranca: catRatings.seguranca,
+      p_rating_fidelidade: catRatings.fidelidade,
+      p_rating_vibe: catRatings.vibe,
+      p_hashtags_positives: selectedPositives,
+      p_hashtags_alerts: selectedAlerts,
     });
     setSubmitting(false);
 
@@ -113,8 +174,7 @@ export default function Review() {
     }
   }
 
-  const activeTags = stars >= 4 ? POSITIVE_TAGS : stars > 0 ? NEGATIVE_TAGS : [];
-
+  // ── Loading ────────────────────────────────────────────────
   if (loading) {
     return (
       <SafeAreaView style={styles.root}>
@@ -125,6 +185,7 @@ export default function Review() {
     );
   }
 
+  // ── Already reviewed ───────────────────────────────────────
   if (alreadyReviewed) {
     return (
       <SafeAreaView style={styles.root}>
@@ -139,27 +200,22 @@ export default function Review() {
         </View>
         <View style={styles.center}>
           <Text style={{ fontSize: 48, marginBottom: 16 }}>✅</Text>
-          <Text style={{ fontSize: 18, fontWeight: "700", color: COLORS.text, marginBottom: 8 }}>
-            Já avaliado!
-          </Text>
-          <Text style={{ fontSize: 14, color: COLORS.textSecondary, textAlign: "center", lineHeight: 20 }}>
+          <Text style={styles.alreadyTitle}>Já avaliado!</Text>
+          <Text style={styles.alreadySub}>
             Você já enviou sua avaliação{otherName ? ` para ${otherName}` : ""}.{"\n"}
             Avaliações não podem ser editadas.
           </Text>
-          <TouchableOpacity
-            style={{ marginTop: 28, paddingHorizontal: 32, paddingVertical: 14, backgroundColor: COLORS.primary, borderRadius: 14 }}
-            onPress={() => router.back()}
-          >
-            <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 15 }}>Voltar</Text>
+          <TouchableOpacity style={styles.alreadyBtn} onPress={() => router.back()}>
+            <Text style={styles.alreadyBtnText}>Voltar</Text>
           </TouchableOpacity>
         </View>
       </SafeAreaView>
     );
   }
 
+  // ── Main form ──────────────────────────────────────────────
   return (
     <SafeAreaView style={styles.root}>
-      {/* Header */}
       <View style={styles.headerOuter}>
         <View style={styles.header}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
@@ -178,78 +234,110 @@ export default function Review() {
         <Text style={styles.prompt}>Como foi seu encontro com</Text>
         <Text style={styles.promptName}>{otherName}?</Text>
 
-        {/* Estrelas */}
+        {/* ── Nota geral (estrelas) ── */}
+        <Text style={styles.sectionTitle}>Nota geral</Text>
         <View style={styles.starsRow}>
           {[1, 2, 3, 4, 5].map((n) => (
             <TouchableOpacity
               key={n}
-              onPress={() => {
-                setStars(n);
-                setSelectedTags([]); // reset tags when stars change
-              }}
+              onPress={() => setStars(n)}
               style={styles.starBtn}
             >
-              <Text style={[styles.star, n <= stars && styles.starActive]}>
-                ★
-              </Text>
+              <Text style={[styles.star, n <= stars && styles.starActive]}>★</Text>
             </TouchableOpacity>
           ))}
         </View>
+        {stars > 0 && <Text style={styles.starsLabel}>{STAR_LABELS[stars]}</Text>}
 
-        {stars > 0 && (
-          <Text style={styles.starsLabel}>
-            {stars === 1 ? "Muito ruim" :
-             stars === 2 ? "Ruim" :
-             stars === 3 ? "Ok" :
-             stars === 4 ? "Bom!" : "Incrível! 🔥"}
-          </Text>
-        )}
+        {/* ── Category ratings ── */}
+        <Text style={styles.sectionTitle}>Categorias</Text>
+        <Text style={styles.sectionHint}>Avalie cada aspecto de 1 a 5</Text>
 
-        {/* Tags */}
-        {stars > 0 && (
-          <>
-            <Text style={styles.tagsTitle}>
-              {stars >= 4 ? "O que foi ótimo?" : "O que poderia melhorar?"}
+        {CATEGORIES.map((cat) => (
+          <View key={cat.key} style={styles.catBlock}>
+            <Text style={styles.catLabel}>
+              {cat.emoji} {cat.label}
             </Text>
-            <Text style={styles.tagsHint}>Selecione quantas quiser</Text>
-            <View style={styles.tagsGrid}>
-              {activeTags.map((tag) => {
-                const selected = selectedTags.includes(tag);
-                return (
-                  <TouchableOpacity
-                    key={tag}
-                    style={[styles.tag, selected && (stars >= 4 ? styles.tagPositive : styles.tagNegative)]}
-                    onPress={() => toggleTag(tag)}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={[
-                      styles.tagText,
-                      selected && (stars >= 4 ? styles.tagTextPositive : styles.tagTextNegative),
-                    ]}>
-                      {tag}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+            <View style={styles.catDotsRow}>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <TouchableOpacity
+                  key={n}
+                  onPress={() => setCatRating(cat.key, n)}
+                  style={styles.catDotBtn}
+                >
+                  <View
+                    style={[
+                      styles.catDot,
+                      n <= catRatings[cat.key] && styles.catDotActive,
+                    ]}
+                  />
+                </TouchableOpacity>
+              ))}
+              <Text style={styles.catValue}>
+                {catRatings[cat.key] > 0 ? catRatings[cat.key] : "—"}
+              </Text>
             </View>
-          </>
-        )}
+          </View>
+        ))}
 
-        {/* Aviso de privacidade */}
+        {/* ── Hashtags positivas ── */}
+        <Text style={[styles.sectionTitle, { marginTop: 28 }]}>
+          O que foi bom?
+        </Text>
+        <Text style={styles.sectionHint}>Selecione quantas quiser</Text>
+        <View style={styles.tagsGrid}>
+          {HASHTAGS_POSITIVES.map((tag) => {
+            const selected = selectedPositives.includes(tag);
+            return (
+              <TouchableOpacity
+                key={tag}
+                style={[styles.tag, selected && styles.tagPositive]}
+                onPress={() => toggleHashtag(tag, "positive")}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.tagText, selected && styles.tagTextPositive]}>
+                  {tag}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {/* ── Hashtags de alerta ── */}
+        <Text style={styles.sectionTitle}>Algo incomodou?</Text>
+        <Text style={styles.sectionHint}>Suas respostas são anônimas</Text>
+        <View style={styles.tagsGrid}>
+          {HASHTAGS_ALERTS.map((tag) => {
+            const selected = selectedAlerts.includes(tag);
+            return (
+              <TouchableOpacity
+                key={tag}
+                style={[styles.tag, selected && styles.tagNegative]}
+                onPress={() => toggleHashtag(tag, "alert")}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.tagText, selected && styles.tagTextNegative]}>
+                  {tag}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {/* ── Privacidade ── */}
         <View style={styles.privacyBox}>
           <Text style={styles.privacyText}>
-            🔒 Sua avaliação é anônima. Apenas o resumo agregado (média + tags) aparece no perfil de {otherName}.
+            🔒 Sua avaliação é anônima. Apenas o resumo agregado (média + hashtags)
+            aparece no perfil de {otherName}. Avaliações com nota baixa ou alertas
+            passam por moderação antes de serem publicadas.
           </Text>
         </View>
 
-        {/* Botão */}
+        {/* ── Submit ── */}
         <TouchableOpacity
-          style={[
-            styles.submitBtn,
-            (stars === 0 || selectedTags.length === 0 || submitting) && styles.submitBtnDisabled,
-          ]}
+          style={[styles.submitBtn, !canSubmit && styles.submitBtnDisabled]}
           onPress={handleSubmit}
-          disabled={stars === 0 || selectedTags.length === 0 || submitting}
+          disabled={!canSubmit || submitting}
         >
           {submitting ? (
             <ActivityIndicator color="#FFF" />
@@ -264,10 +352,13 @@ export default function Review() {
   );
 }
 
+// ─── Styles ──────────────────────────────────────────────────────
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: COLORS.background },
-  center: { flex: 1, justifyContent: "center", alignItems: "center" },
+  center: { flex: 1, justifyContent: "center", alignItems: "center", padding: 24 },
 
+  // Header
   headerOuter: {
     backgroundColor: COLORS.surface,
     borderBottomWidth: 1,
@@ -276,7 +367,7 @@ const styles = StyleSheet.create({
   },
   header: {
     width: "100%",
-    maxWidth: 480,
+    maxWidth: MAX_W,
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 12,
@@ -288,14 +379,14 @@ const styles = StyleSheet.create({
     flex: 1,
     textAlign: "center",
     fontSize: 17,
-    fontWeight: "bold",
+    fontWeight: TYPOGRAPHY.weight.bold,
     color: COLORS.text,
   },
 
   scroll: {
     padding: 24,
     alignItems: "center",
-    maxWidth: 480,
+    maxWidth: MAX_W,
     alignSelf: "center",
     width: "100%",
   },
@@ -303,10 +394,25 @@ const styles = StyleSheet.create({
   prompt: { fontSize: 16, color: COLORS.textSecondary, textAlign: "center" },
   promptName: {
     fontSize: 26,
-    fontWeight: "bold",
+    fontWeight: TYPOGRAPHY.weight.extraBold,
     color: COLORS.text,
     textAlign: "center",
     marginBottom: 28,
+  },
+
+  // Section
+  sectionTitle: {
+    fontSize: SIZES.font.lg,
+    fontWeight: TYPOGRAPHY.weight.bold,
+    color: COLORS.text,
+    alignSelf: "flex-start",
+    marginBottom: 4,
+  },
+  sectionHint: {
+    fontSize: SIZES.font.xs,
+    color: COLORS.textSecondary,
+    alignSelf: "flex-start",
+    marginBottom: 14,
   },
 
   // Stars
@@ -320,25 +426,52 @@ const styles = StyleSheet.create({
   starActive: { color: "#FFB300" },
   starsLabel: {
     fontSize: 16,
-    fontWeight: "600",
+    fontWeight: TYPOGRAPHY.weight.semiBold,
     color: COLORS.text,
-    marginBottom: 28,
+    marginBottom: 24,
+  },
+
+  // Category ratings
+  catBlock: {
+    width: "100%",
+    marginBottom: 16,
+  },
+  catLabel: {
+    fontSize: SIZES.font.sm,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+    color: COLORS.text,
+    marginBottom: 8,
+  },
+  catDotsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  catDotBtn: {
+    padding: 4,
+  },
+  catDot: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: COLORS.surfaceHigh,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+  },
+  catDotActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primaryLight,
+  },
+  catValue: {
+    fontSize: SIZES.font.sm,
+    fontWeight: TYPOGRAPHY.weight.bold,
+    color: COLORS.textSecondary,
+    marginLeft: 8,
+    minWidth: 16,
+    textAlign: "center",
   },
 
   // Tags
-  tagsTitle: {
-    fontSize: 17,
-    fontWeight: "bold",
-    color: COLORS.text,
-    alignSelf: "flex-start",
-    marginBottom: 4,
-  },
-  tagsHint: {
-    fontSize: 13,
-    color: COLORS.textSecondary,
-    alignSelf: "flex-start",
-    marginBottom: 14,
-  },
   tagsGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -349,22 +482,28 @@ const styles = StyleSheet.create({
   tag: {
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 20,
+    borderRadius: SIZES.radius.full,
     paddingHorizontal: 14,
     paddingVertical: 8,
     backgroundColor: COLORS.surface,
   },
-  tagPositive: { backgroundColor: COLORS.primaryLight, borderColor: COLORS.primary },
-  tagNegative: { backgroundColor: "#FFEBEE", borderColor: "#EF9A9A" },
+  tagPositive: {
+    backgroundColor: COLORS.primaryGlow,
+    borderColor: COLORS.primary,
+  },
+  tagNegative: {
+    backgroundColor: COLORS.errorSurface,
+    borderColor: COLORS.error + "66",
+  },
   tagText: { fontSize: 13, color: COLORS.text },
-  tagTextPositive: { color: COLORS.primary, fontWeight: "600" },
-  tagTextNegative: { color: "#C62828", fontWeight: "600" },
+  tagTextPositive: { color: COLORS.primary, fontWeight: TYPOGRAPHY.weight.semiBold },
+  tagTextNegative: { color: COLORS.error, fontWeight: TYPOGRAPHY.weight.semiBold },
 
   // Privacy
   privacyBox: {
     width: "100%",
     backgroundColor: COLORS.surface,
-    borderRadius: 12,
+    borderRadius: SIZES.radius.md,
     padding: 14,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -376,10 +515,36 @@ const styles = StyleSheet.create({
   submitBtn: {
     width: "100%",
     backgroundColor: COLORS.primary,
-    borderRadius: 14,
+    borderRadius: SIZES.radius.lg,
     padding: 18,
     alignItems: "center",
   },
   submitBtnDisabled: { opacity: 0.4 },
-  submitText: { fontSize: 17, fontWeight: "bold", color: "#FFF" },
+  submitText: { fontSize: 17, fontWeight: TYPOGRAPHY.weight.bold, color: "#FFF" },
+
+  // Already reviewed
+  alreadyTitle: {
+    fontSize: 18,
+    fontWeight: TYPOGRAPHY.weight.bold,
+    color: COLORS.text,
+    marginBottom: 8,
+  },
+  alreadySub: {
+    fontSize: 14,
+    color: COLORS.textSecondary,
+    textAlign: "center",
+    lineHeight: 20,
+  },
+  alreadyBtn: {
+    marginTop: 28,
+    paddingHorizontal: 32,
+    paddingVertical: 14,
+    backgroundColor: COLORS.primary,
+    borderRadius: SIZES.radius.lg,
+  },
+  alreadyBtnText: {
+    color: "#FFF",
+    fontWeight: TYPOGRAPHY.weight.bold,
+    fontSize: 15,
+  },
 });

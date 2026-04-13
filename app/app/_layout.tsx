@@ -144,6 +144,7 @@ function RootNavigator() {
     const inOnboarding   = segments[0] === "onboarding";
     const inVerification = segments[0] === "verification";
     const inResetPass    = segments[0] === "reset-password";
+    const inSimulator    = segments[0] === "simulator";
 
     if (!session) {
       // Não logado → login
@@ -159,8 +160,14 @@ function RootNavigator() {
       if (!inOnboarding && !inVerification && !inResetPass) {
         router.replace("/onboarding");
       }
+    } else if (!profile.has_completed_tutorial) {
+      // Perfil existe mas tutorial não foi completado → simulator
+      // O simulator ensina swipe, O Trato e reviews antes da Pista.
+      if (!inSimulator) {
+        router.replace("/simulator");
+      }
     } else {
-      // Logado e COM perfil → sai apenas das telas de auth
+      // Logado, perfil completo, tutorial feito → sai das telas de auth
       // Onboarding e verification gerenciam a própria saída via router.replace
       // NÃO redirecionar de onboarding: o perfil é salvo no step 4 mas o
       // fluxo continua no step 5 (fotos). Redirecionar aqui causaria saída prematura.

@@ -1984,7 +1984,7 @@ export default function Chat() {
           <View style={[s.inputBarOuter, { paddingBottom: insets.bottom + 8 }]}>
             <View style={s.inputBar}>
 
-              {/* "🔥 Propor O Trato" — visível quando ainda não proposto */}
+              {/* "🛡️ Propor O Trato" — visível quando ainda não proposto */}
               {(trato.status === "none" || trato.status === "revoked") && (
                 <TouchableOpacity
                   style={s.tratoInputBtn}
@@ -1994,7 +1994,7 @@ export default function Chat() {
                 >
                   {tratoActing
                     ? <ActivityIndicator size="small" color={COLORS.primary} />
-                    : <Text style={s.tratoInputBtnText}>🔥</Text>
+                    : <Text style={s.tratoInputBtnText}>🛡️</Text>
                   }
                 </TouchableOpacity>
               )}
@@ -2280,18 +2280,18 @@ const s = StyleSheet.create({
     paddingHorizontal: 12, paddingTop: 10, gap: 8,
   },
 
-  // Botão "🔥 Propor O Trato" inline no input
+  // Botão "🛡️ Propor O Trato" — destaque visual com glow
   tratoInputBtn: {
-    width: 40, height: 40, borderRadius: 20,
-    backgroundColor: COLORS.primarySurface,
-    borderWidth: 1.5, borderColor: COLORS.primary,
+    width: 44, height: 44, borderRadius: 22,
+    backgroundColor: COLORS.primaryDark,
+    borderWidth: 2, borderColor: COLORS.primary,
     justifyContent: "center", alignItems: "center",
     flexShrink: 0,
     shadowColor: COLORS.primary,
     shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.35, shadowRadius: 6, elevation: 3,
+    shadowOpacity: 0.6, shadowRadius: 10, elevation: 6,
   },
-  tratoInputBtnText: { fontSize: 18 },
+  tratoInputBtnText: { fontSize: 20 },
 
   input: {
     flex: 1,

@@ -34,6 +34,7 @@ export type UserProfile = {
   orientation: string[];
   show_gender: boolean;
   neighborhood: string | null;
+  has_completed_tutorial: boolean;
 };
 
 type AuthState = {
