@@ -81,42 +81,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true;
 
-    // ── Sessão inicial ────────────────────────────────────────────
-    // getSession() retorna o cache local — pode ser um token expirado.
-    // Por isso, NÃO usamos direto para fetch de perfil. Em vez disso,
-    // deixamos o onAuthStateChange (que valida + renova o token) ser
-    // a fonte de verdade. Aqui apenas tratamos o caso "sem sessão
-    // nenhuma" para desligar o loading rápido.
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    // ── Bootstrap imediato ────────────────────────────────────────
+    // getSession() retorna o cache local. Usamos para bootstrap
+    // imediato — tanto com sessão quanto sem. O token pode estar
+    // stale, mas o Supabase auto-renova nas próximas chamadas API.
+    //
+    // BUG ANTERIOR: só tratava o caso null. Quando havia sessão no
+    // cache, ficava esperando onAuthStateChange — que no web (F5)
+    // às vezes não dispara ou atrasa, causando loading infinito.
+    supabase.auth.getSession().then(async ({ data: { session: cached } }) => {
       if (!mounted) return;
-      if (!session) {
-        // Sem sessão no cache → vai pro login, sem esperar listener
+      if (cached?.user) {
+        setSession(cached);
+        await fetchProfile(cached.user.id);
+      } else {
         setSession(null);
         setProfile(null);
-        setLoading(false);
       }
-      // Se há sessão, o onAuthStateChange abaixo vai disparar com
-      // o token renovado e cuidar do fetchProfile + setLoading.
+      if (mounted) setLoading(false);
     });
 
-    // ── Listener de mudanças de auth ──────────────────────────────
-    // Disparado pelo SDK após validar/renovar o token. É a fonte de
-    // verdade — cobre: INITIAL_SESSION, TOKEN_REFRESHED, SIGNED_IN,
-    // SIGNED_OUT, PASSWORD_RECOVERY.
+    // ── Listener contínuo ────────────────────────────────────────
+    // Cobre mudanças posteriores ao bootstrap: SIGNED_IN, SIGNED_OUT,
+    // TOKEN_REFRESHED, PASSWORD_RECOVERY.
+    // NÃO reseta loading — o bootstrap acima já resolveu o estado
+    // inicial. Isso evita flash de loading em token refresh silencioso.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (_event, session) => {
         if (!mounted) return;
 
         if (session?.user) {
-          setLoading(true);
           setSession(session);
           await fetchProfile(session.user.id);
-          if (mounted) setLoading(false);
         } else {
-          // Logout, sessão expirada sem refresh, ou token revogado
           setSession(null);
           setProfile(null);
-          setLoading(false);
         }
       }
     );

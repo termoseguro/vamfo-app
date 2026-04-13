@@ -27,7 +27,7 @@ import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../lib/AuthProvider";
 import { supabase } from "../lib/supabase";
-import { COLORS, SIZES, TYPOGRAPHY, GRADIENTS } from "../lib/theme";
+import { COLORS, SIZES, TYPOGRAPHY } from "../lib/theme";
 import PressableScale from "../components/PressableScale";
 
 // ─── Constants ───────────────────────────────────────────────────
@@ -106,7 +106,10 @@ function StepSwipe({ onDone }: { onDone: () => void }) {
 
   const panResponder = useRef(
     PanResponder.create({
+      // Web: captura o gesto antes que o browser interprete como text selection
+      onStartShouldSetPanResponder: () => Platform.OS === "web",
       onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 8,
+      onMoveShouldSetPanResponderCapture: (_, g) => Math.abs(g.dx) > 8,
       onPanResponderMove: Animated.event([null, { dx: pan.x, dy: pan.y }], {
         useNativeDriver: false,
       }),
@@ -475,6 +478,8 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.3,
     shadowRadius: 16,
     elevation: SIZES.elevation.lg,
+    // Web: impede text selection ao arrastar e mostra cursor de drag
+    ...(Platform.OS === "web" ? { userSelect: "none" as any, cursor: "grab" as any } : {}),
   },
   stamp: {
     position: "absolute",
