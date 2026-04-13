@@ -1531,11 +1531,16 @@ export default function Chat() {
     const trimmed = text.trim();
     if (!trimmed || sending) return;
     setSending(true);
+    const prevText = text;
     setText("");
-    await supabase.from("messages").insert({
+    const { error } = await supabase.from("messages").insert({
       match_id: matchId, sender_id: user!.id, content: trimmed,
     });
     setSending(false);
+    if (error) {
+      setText(prevText);
+      Alert.alert("Erro", "Mensagem não foi enviada. Tente novamente.");
+    }
   }
 
   async function handleProposeTrato(pd?: Date, pl?: string) {
@@ -1547,8 +1552,12 @@ export default function Chat() {
     };
     if (pd) params.p_proposed_time = pd.toISOString();
     if (pl) params.p_proposed_location = pl;
-    const { data } = await supabase.rpc("propose_trato", params);
+    const { data, error } = await supabase.rpc("propose_trato", params);
     setTratoActing(false);
+    if (error) {
+      Alert.alert("Erro", "Não foi possível propor O Trato.");
+      return;
+    }
     if (data?.success || data?.error === "already_exists") {
       await loadTrato();
       setTratoModal(true);
@@ -1559,12 +1568,16 @@ export default function Chat() {
 
   async function handleAcceptTrato(biometricConfirmed: boolean) {
     if (!trato.id) return;
-    const { data } = await supabase.rpc("accept_trato", {
+    const { data, error: rpcErr } = await supabase.rpc("accept_trato", {
       p_trato_id:             trato.id,
       p_user_agent:           `${Platform.OS}/${Device.modelName ?? "unknown"}`,
       p_biometric_confirmed:  biometricConfirmed,
       p_declaration_accepted: !biometricConfirmed, // web/sem bio usa declaração
     });
+    if (rpcErr) {
+      Alert.alert("Erro", "Não foi possível aceitar O Trato.");
+      return;
+    }
     if (data?.success) {
       // Recarrega trato para obter proposed_time / proposed_location
       const { data: updated } = await supabase.rpc("get_trato_status", { p_match_id: matchId });
@@ -1592,7 +1605,12 @@ export default function Chat() {
     if (!trato.id) return;
     setTratoActing(true);
     setConfirmingRevoke(false);
-    await supabase.rpc("revoke_trato", { p_trato_id: trato.id });
+    const { data, error } = await supabase.rpc("revoke_trato", { p_trato_id: trato.id });
+    if (error || (data && !data.success)) {
+      setTratoActing(false);
+      Alert.alert("Erro", "Não foi possível revogar O Trato.");
+      return;
+    }
     await loadTrato();
     setTratoActing(false);
   }
@@ -1735,10 +1753,14 @@ export default function Chat() {
           text: "Desfazer",
           style: "destructive",
           onPress: async () => {
-            await supabase
+            const { error } = await supabase
               .from("matches")
               .update({ status: "expired" })
               .eq("id", matchId);
+            if (error) {
+              Alert.alert("Erro", "Não foi possível desfazer o match.");
+              return;
+            }
             router.back();
           },
         },
@@ -1935,22 +1957,26 @@ export default function Chat() {
             showsVerticalScrollIndicator={false}
             ListHeaderComponent={
               meetingSchedule ? (
-                <EventCard
-                  schedule={meetingSchedule}
-                  canClaim={trato.status === "accepted" && !dateConfirmed}
-                  claiming={claimingReward}
-                  onClaim={handleClaimReward}
-                  onUpdateSchedule={() => setSchedulingModal(true)}
-                />
+                <View style={s.invertedFix}>
+                  <EventCard
+                    schedule={meetingSchedule}
+                    canClaim={trato.status === "accepted" && !dateConfirmed}
+                    claiming={claimingReward}
+                    onClaim={handleClaimReward}
+                    onUpdateSchedule={() => setSchedulingModal(true)}
+                  />
+                </View>
               ) : null
             }
             ListEmptyComponent={
-              <IceBreaker
-                otherName={otherName}
-                shared={sharedInterests}
-                otherPrompt={otherPrompt}
-                onUse={(t) => setText(t)}
-              />
+              <View style={s.invertedFix}>
+                <IceBreaker
+                  otherName={otherName}
+                  shared={sharedInterests}
+                  otherPrompt={otherPrompt}
+                  onUse={(t) => setText(t)}
+                />
+              </View>
             }
           />
 
@@ -2207,6 +2233,9 @@ const s = StyleSheet.create({
   messageList: {
     paddingHorizontal: 16, paddingVertical: 16,
     alignSelf: "center", width: "100%", maxWidth: 480,
+  },
+  invertedFix: {
+    transform: [{ scaleY: -1 }],
   },
   bubbleWrapper: { marginBottom: 6, flexDirection: "row" },
   wrapperMine:   { justifyContent: "flex-end" },

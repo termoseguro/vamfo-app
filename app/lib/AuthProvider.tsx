@@ -81,32 +81,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let mounted = true;
 
     // ── Sessão inicial ────────────────────────────────────────────
-    // CRÍTICO: awaita fetchProfile antes de desligar o loading.
-    // Sem isso, o routing dispara com profile=null e causa redirect
-    // errado para /onboarding mesmo para usuários já cadastrados.
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
+    // getSession() retorna o cache local — pode ser um token expirado.
+    // Por isso, NÃO usamos direto para fetch de perfil. Em vez disso,
+    // deixamos o onAuthStateChange (que valida + renova o token) ser
+    // a fonte de verdade. Aqui apenas tratamos o caso "sem sessão
+    // nenhuma" para desligar o loading rápido.
+    supabase.auth.getSession().then(({ data: { session } }) => {
       if (!mounted) return;
-      setSession(session);
-      if (session?.user) {
-        await fetchProfile(session.user.id);
+      if (!session) {
+        // Sem sessão no cache → vai pro login, sem esperar listener
+        setSession(null);
+        setProfile(null);
+        setLoading(false);
       }
-      if (mounted) setLoading(false);
+      // Se há sessão, o onAuthStateChange abaixo vai disparar com
+      // o token renovado e cuidar do fetchProfile + setLoading.
     });
 
     // ── Listener de mudanças de auth ──────────────────────────────
-    // CRÍTICO: setLoading(true) ANTES de setSession para bloquear
-    // o routing enquanto o perfil não carregou. Sem isso, o routing
-    // vê session + profile=null e redireciona para /onboarding.
+    // Disparado pelo SDK após validar/renovar o token. É a fonte de
+    // verdade — cobre: INITIAL_SESSION, TOKEN_REFRESHED, SIGNED_IN,
+    // SIGNED_OUT, PASSWORD_RECOVERY.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
-        if (session?.user) setLoading(true);
-        setSession(session);
+      async (_event, session) => {
+        if (!mounted) return;
+
         if (session?.user) {
-          fetchProfile(session.user.id).finally(() => {
-            if (mounted) setLoading(false);
-          });
+          setLoading(true);
+          setSession(session);
+          await fetchProfile(session.user.id);
+          if (mounted) setLoading(false);
         } else {
+          // Logout, sessão expirada sem refresh, ou token revogado
+          setSession(null);
           setProfile(null);
+          setLoading(false);
         }
       }
     );

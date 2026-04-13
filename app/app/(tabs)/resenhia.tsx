@@ -33,6 +33,7 @@ import { useRouter } from "expo-router";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthProvider";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
+import { PERSONA_VISUAL, DEFAULT_PERSONA_VISUAL } from "../../lib/personaVisuals";
 import SilhouetteAvatar, {
   type SilhouetteGender,
 } from "../../components/SilhouetteAvatar";
@@ -42,14 +43,7 @@ import SilhouetteAvatar, {
 const { width: SCREEN_W } = Dimensions.get("window");
 const MAX_W = Math.min(SCREEN_W, 480);
 
-// Visual estético de cada arquétipo (slug → cor + gradient)
-const PERSONA_VISUAL: Record<string, { bg: string; accent: string }> = {
-  a01: { bg: "#3D1A2A", accent: "#C2697A" },
-  a02: { bg: "#1A1A3D", accent: "#7C3AED" },
-  a03: { bg: "#3D2A1A", accent: "#F59E0B" },
-};
-
-const DEFAULT_VISUAL = { bg: "#1A1A20", accent: COLORS.primary };
+const DEFAULT_VISUAL = DEFAULT_PERSONA_VISUAL;
 
 // Label + cor do plano (fonte: tier vindo do backend)
 const TIER_BADGE: Record<

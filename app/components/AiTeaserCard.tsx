@@ -26,30 +26,16 @@ import { View, Text, StyleSheet } from "react-native";
 import PressableScale from "./PressableScale";
 import { CARD_W, CARD_H } from "./SwipeCard";
 import { COLORS, SIZES, TYPOGRAPHY } from "../lib/theme";
+import { PERSONA_VISUAL, DEFAULT_PERSONA_VISUAL } from "../lib/personaVisuals";
 import SilhouetteAvatar, {
   type SilhouetteGender,
 } from "./SilhouetteAvatar";
 
-// Visual de cada persona (espelho do definido em (tabs)/resenhia.tsx)
-const PERSONA_VISUAL: Record<
-  string,
-  { bg: string; accent: string; tagline: string }
-> = {
-  a01: {
-    bg: "#3D1A2A",
-    accent: "#C2697A",
-    tagline: "Topa um papo antes de deslizar?",
-  },
-  a02: {
-    bg: "#1A1A3D",
-    accent: "#7C3AED",
-    tagline: "Precisando de um conselho?",
-  },
-  a03: {
-    bg: "#3D2A1A",
-    accent: "#F59E0B",
-    tagline: "Bora esquentar o clima?",
-  },
+// Taglines específicas do teaser (compostas sobre o visual base)
+const TEASER_TAGLINE: Record<string, string> = {
+  a01: "Topa um papo antes de deslizar?",
+  a02: "Precisando de um conselho?",
+  a03: "Bora esquentar o clima?",
 };
 
 export type AiTeaserData = {
@@ -70,10 +56,10 @@ export default function AiTeaserCard({
   onOpen: () => void;
   onSkip: () => void;
 }) {
-  const visual = PERSONA_VISUAL[persona.slug] ?? {
-    bg: "#1A1A20",
-    accent: COLORS.primary,
-    tagline: "Dá um alô antes de deslizar?",
+  const base = PERSONA_VISUAL[persona.slug] ?? DEFAULT_PERSONA_VISUAL;
+  const visual = {
+    ...base,
+    tagline: TEASER_TAGLINE[persona.slug] ?? "Dá um alô antes de deslizar?",
   };
 
   return (

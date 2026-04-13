@@ -162,12 +162,14 @@ function VipRing({ item, onPress }: { item: VipProfile; onPress: () => void }) {
   const pulse = useRef(new Animated.Value(0.8)).current;
 
   useEffect(() => {
-    Animated.loop(
+    const anim = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, { toValue: 1, duration: 1000, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
         Animated.timing(pulse, { toValue: 0.8, duration: 1000, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
       ])
-    ).start();
+    );
+    anim.start();
+    return () => anim.stop();
   }, []);
 
   return (
@@ -339,14 +341,17 @@ export default function APista() {
   // ── Effects ────────────────────────────────────────────────
   useEffect(() => {
     if (!user) return;
+    let mounted = true;
     (async () => {
       const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") return;
+      if (status !== "granted" || !mounted) return;
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      if (!mounted) return;
       const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
       setLocation(coords);
       await supabase.from("users").update({ default_lat: coords.lat, default_lng: coords.lng }).eq("id", user.id);
     })();
+    return () => { mounted = false; };
   }, [user]);
 
   useEffect(() => {
@@ -444,12 +449,14 @@ export default function APista() {
   // ── Boost: pulso visual quando esta ativo (reusa Animated.Value)
   useEffect(() => {
     if (boostMinutesLeft > 0) {
-      Animated.loop(
+      const anim = Animated.loop(
         Animated.sequence([
           Animated.timing(boostPulse, { toValue: 1.12, duration: 700, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
           Animated.timing(boostPulse, { toValue: 1,    duration: 700, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
         ])
-      ).start();
+      );
+      anim.start();
+      return () => anim.stop();
     } else {
       boostPulse.stopAnimation();
       boostPulse.setValue(1);

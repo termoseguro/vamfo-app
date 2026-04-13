@@ -24,6 +24,7 @@ import Animated, {
   withSequence,
   withTiming,
   withDelay,
+  cancelAnimation,
 } from "react-native-reanimated";
 import {
   View,
@@ -45,6 +46,7 @@ import { GlassView } from "expo-glass-effect";
 import { useAuth } from "../../lib/AuthProvider";
 import { supabase } from "../../lib/supabase";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
+import { PERSONA_VISUAL, DEFAULT_PERSONA_VISUAL } from "../../lib/personaVisuals";
 import SilhouetteAvatar, {
   type SilhouetteGender,
 } from "../../components/SilhouetteAvatar";
@@ -54,13 +56,8 @@ import SilhouetteAvatar, {
 const { width: SCREEN_W } = Dimensions.get("window");
 const MAX_W = Math.min(SCREEN_W, 480);
 
-// Visual estético por persona (slug → cor + bg)
-const PERSONA_STYLE: Record<string, { bg: string; accent: string }> = {
-  a01: { bg: "#3D1A2A", accent: "#C2697A" },
-  a02: { bg: "#1A1A3D", accent: "#7C3AED" },
-  a03: { bg: "#3D2A1A", accent: "#F59E0B" },
-};
-const DEFAULT_STYLE = { bg: "#1A1A20", accent: COLORS.primary };
+const PERSONA_STYLE = PERSONA_VISUAL;
+const DEFAULT_STYLE = DEFAULT_PERSONA_VISUAL;
 
 // Mapping de gender_type → silhueta. 'other' nunca chega aqui
 // (é só preferência do user, não identidade da IA).
@@ -108,6 +105,7 @@ function TypingDot({ delay, accent }: { delay: number; accent: string }) {
         false
       )
     );
+    return () => cancelAnimation(translateY);
   }, []);
 
   const animStyle = useAnimatedStyle(() => ({
@@ -297,7 +295,8 @@ export default function ResenhIAScreen() {
         .from("ai_messages")
         .select("id, role, content, created_at")
         .eq("chat_id", chatData.id)
-        .order("created_at", { ascending: true });
+        .order("created_at", { ascending: true })
+        .limit(200);
       if (msgs) setMessages(msgs as ChatMessage[]);
     } else if (pref === "other") {
       // 4. Sem chat + user "Todos" → precisa escolher gênero antes
