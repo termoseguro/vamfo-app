@@ -67,60 +67,92 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .eq("id", userId)
       .maybeSingle();
     if (error) {
+      // CRÍTICO: NÃO setar profile=null em caso de erro.
+      // Se o JWT está expirado (401), PostgREST retorna erro mas o user
+      // pode ter perfil. Setar null causaria redirect falso pro onboarding.
+      // Mantém o profile anterior (ou null se nunca foi carregado).
       console.error("fetchProfile error:", error.message);
+      return;
     }
     setProfile(data ?? null);
   }
 
   async function refreshProfile() {
-    if (session?.user?.id) {
-      await fetchProfile(session.user.id);
+    // Busca session direto do SDK em vez de depender do state
+    // (que pode estar stale por closure).
+    const { data: { session: current } } = await supabase.auth.getSession();
+    if (current?.user?.id) {
+      await fetchProfile(current.user.id);
     }
   }
 
   useEffect(() => {
     let mounted = true;
 
-    // ── Mecanismo ÚNICO de bootstrap + listener contínuo ─────────
+    // ── 1. Bootstrap: getSession() explícito ─────────────────────
+    // Padrão canônico do Supabase v2: getSession() primeiro para
+    // resolver o estado inicial, depois onAuthStateChange para
+    // mudanças subsequentes. getSession() adquire o navigator.lock,
+    // faz o refresh se necessário, e resolve. O onAuthStateChange
+    // registrado logo após reutiliza o _initialize() já rodado.
     //
-    // POR QUE SÓ onAuthStateChange:
-    //   No Supabase v2, getSession() NÃO é um read local. Ele adquire
-    //   um navigator.lock interno e tenta refresh do token via rede.
-    //   onAuthStateChange(INITIAL_SESSION) TAMBÉM chama getSession()
-    //   internamente. Chamar ambos cria LOCK CONTENTION: se o refresh
-    //   do token demora (rede lenta, cold start), os dois ficam
-    //   bloqueados esperando o lock, e setLoading(false) nunca executa.
-    //
-    //   Solução: usar APENAS onAuthStateChange. O evento INITIAL_SESSION
-    //   dispara automaticamente no setup, faz o refresh, e retorna a
-    //   sessão validada. É o mecanismo canônico do Supabase v2.
-    //
+    // try-catch-finally OBRIGATÓRIO: se fetchProfile lança exceção
+    // (rede caiu, CORS, timeout), o código após o await jamais
+    // executa — sem finally, setLoading(false) nunca seria chamado
+    // e o app travaria na tela de carregamento pra sempre.
+    supabase.auth.getSession()
+      .then(async ({ data: { session } }) => {
+        if (!mounted) return;
+        try {
+          if (session?.user) {
+            setSession(session);
+            await fetchProfile(session.user.id);
+          } else {
+            setSession(null);
+            setProfile(null);
+          }
+        } catch (e) {
+          console.error("[AuthProvider] bootstrap error:", e);
+        } finally {
+          if (mounted) setLoading(false);
+        }
+      })
+      .catch(() => {
+        // getSession() em si falhou (storage corrompido, SDK bug)
+        if (mounted) setLoading(false);
+      });
+
+    // ── 2. Listener contínuo ─────────────────────────────────────
+    // Cobre SIGNED_IN, SIGNED_OUT, TOKEN_REFRESHED, PASSWORD_RECOVERY.
+    // NÃO gerencia loading — o bootstrap acima já resolveu.
+    // try-catch protege contra exceções em fetchProfile.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (_event, session) => {
         if (!mounted) return;
-
-        if (session?.user) {
-          setSession(session);
-          await fetchProfile(session.user.id);
-        } else {
-          setSession(null);
-          setProfile(null);
+        try {
+          if (session?.user) {
+            setSession(session);
+            await fetchProfile(session.user.id);
+          } else {
+            setSession(null);
+            setProfile(null);
+          }
+        } catch (e) {
+          console.error("[AuthProvider] auth change error:", e);
         }
-        if (mounted) setLoading(false);
       }
     );
 
-    // ── Safety timeout ───────────────────────────────────────────
-    // Se INITIAL_SESSION não resolver em 4s (rede caiu, servidor
-    // lento, edge case no SDK), força loading=false para NUNCA
-    // travar na tela de carregamento. Usuário cairá no login
-    // (fallback seguro para auth state não resolvido).
+    // ── 3. Emergency timeout ─────────────────────────────────────
+    // Se TUDO falhar (getSession trava, listener não dispara),
+    // força loading=false após 5s. Usuário cai no login como
+    // fallback seguro. Nunca mais loading infinito.
     const safety = setTimeout(() => {
       if (mounted) {
-        console.warn("[AuthProvider] bootstrap timeout — forcing loading=false");
+        console.warn("[AuthProvider] emergency timeout — forcing loading=false");
         setLoading(false);
       }
-    }, 4000);
+    }, 5000);
 
     return () => {
       mounted = false;

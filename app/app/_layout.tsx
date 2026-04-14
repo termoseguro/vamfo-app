@@ -169,11 +169,17 @@ function RootNavigator() {
         router.replace("/simulator");
       }
     } else {
-      // Logado, perfil completo, tutorial feito → sai das telas de auth
-      // Onboarding e verification gerenciam a própria saída via router.replace
-      // NÃO redirecionar de onboarding: o perfil é salvo no step 4 mas o
-      // fluxo continua no step 5 (fotos). Redirecionar aqui causaria saída prematura.
-      if (inAuthGroup) {
+      // Logado, perfil completo, tutorial feito → destino final: (tabs)
+      //
+      // Redirecionar de (auth) e simulator.
+      // NÃO de onboarding: perfil é salvo no step 4 mas o fluxo
+      // continua no step 5 (fotos). O onboarding.tsx gerencia a
+      // própria saída via router.replace("/verification").
+      //
+      // O fetchProfile agora é protegido contra erros (não seta
+      // profile=null em caso de 401/rede) — isso impede que o
+      // routing mande users existentes pro onboarding por engano.
+      if (inAuthGroup || inSimulator) {
         router.replace("/(tabs)");
       }
     }
