@@ -57,56 +57,62 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
 
-  async function fetchProfile(userId: string) {
-    // maybeSingle() retorna null (sem erro, sem 406) quando não há linha.
-    // single() lança PGRST116/406 quando 0 rows — causava ruído nos logs
-    // e confusão no diagnóstico.
+  // ── Busca profile SEM setar state ────────────────────────────
+  // Retorna os dados para que o caller possa setar session+profile
+  // no MESMO bloco síncrono (React batching) — evitando estado
+  // intermediário inválido (session=ok, profile=null) que causava
+  // redirect falso pro onboarding.
+  //
+  // Retorna undefined em caso de erro (sinal para não tocar no state).
+  async function loadProfileData(userId: string): Promise<UserProfile | null | undefined> {
     const { data, error } = await supabase
       .from("users")
       .select("*")
       .eq("id", userId)
       .maybeSingle();
     if (error) {
-      // CRÍTICO: NÃO setar profile=null em caso de erro.
-      // Se o JWT está expirado (401), PostgREST retorna erro mas o user
-      // pode ter perfil. Setar null causaria redirect falso pro onboarding.
-      // Mantém o profile anterior (ou null se nunca foi carregado).
       console.error("fetchProfile error:", error.message);
-      return;
+      return undefined; // erro → não tocar no state
     }
-    setProfile(data ?? null);
+    return data ?? null; // null = user sem perfil (novo)
   }
 
   async function refreshProfile() {
-    // Busca session direto do SDK em vez de depender do state
-    // (que pode estar stale por closure).
     const { data: { session: current } } = await supabase.auth.getSession();
     if (current?.user?.id) {
-      await fetchProfile(current.user.id);
+      const result = await loadProfileData(current.user.id);
+      if (result !== undefined) {
+        setProfile(result);
+      }
     }
   }
 
   useEffect(() => {
     let mounted = true;
 
-    // ── 1. Bootstrap: getSession() explícito ─────────────────────
-    // Padrão canônico do Supabase v2: getSession() primeiro para
-    // resolver o estado inicial, depois onAuthStateChange para
-    // mudanças subsequentes. getSession() adquire o navigator.lock,
-    // faz o refresh se necessário, e resolve. O onAuthStateChange
-    // registrado logo após reutiliza o _initialize() já rodado.
+    // ── 1. Bootstrap: getSession() ──────────────────────────────
     //
-    // try-catch-finally OBRIGATÓRIO: se fetchProfile lança exceção
-    // (rede caiu, CORS, timeout), o código após o await jamais
-    // executa — sem finally, setLoading(false) nunca seria chamado
-    // e o app travaria na tela de carregamento pra sempre.
+    // REGRA DE OURO: session e profile DEVEM ser setados no MESMO
+    // bloco síncrono. Se setSession dispara ANTES de fetchProfile
+    // completar, o routing do _layout.tsx vê session + profile=null
+    // e redireciona pro onboarding. Por isso:
+    //   1. Carrega a session
+    //   2. Carrega o profile (await)
+    //   3. Seta AMBOS de uma vez → React 18 batching → 1 render
+    //   4. Seta loading=false no finally
+    //
     supabase.auth.getSession()
       .then(async ({ data: { session } }) => {
         if (!mounted) return;
         try {
           if (session?.user) {
+            const profileData = await loadProfileData(session.user.id);
+            if (!mounted) return;
+            // ── ATÔMICO: session + profile no mesmo tick ──
             setSession(session);
-            await fetchProfile(session.user.id);
+            if (profileData !== undefined) {
+              setProfile(profileData);
+            }
           } else {
             setSession(null);
             setProfile(null);
@@ -118,21 +124,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       })
       .catch(() => {
-        // getSession() em si falhou (storage corrompido, SDK bug)
         if (mounted) setLoading(false);
       });
 
-    // ── 2. Listener contínuo ─────────────────────────────────────
+    // ── 2. Listener contínuo ────────────────────────────────────
     // Cobre SIGNED_IN, SIGNED_OUT, TOKEN_REFRESHED, PASSWORD_RECOVERY.
-    // NÃO gerencia loading — o bootstrap acima já resolveu.
-    // try-catch protege contra exceções em fetchProfile.
+    // Mesma regra: session + profile atômicos.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
+      async (_event, newSession) => {
         if (!mounted) return;
         try {
-          if (session?.user) {
-            setSession(session);
-            await fetchProfile(session.user.id);
+          if (newSession?.user) {
+            const profileData = await loadProfileData(newSession.user.id);
+            if (!mounted) return;
+            // ── ATÔMICO ──
+            setSession(newSession);
+            if (profileData !== undefined) {
+              setProfile(profileData);
+            }
           } else {
             setSession(null);
             setProfile(null);
@@ -143,10 +152,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
-    // ── 3. Emergency timeout ─────────────────────────────────────
-    // Se TUDO falhar (getSession trava, listener não dispara),
-    // força loading=false após 5s. Usuário cai no login como
-    // fallback seguro. Nunca mais loading infinito.
+    // ── 3. Emergency timeout ────────────────────────────────────
+    // Se getSession() trava (navigator.locks, rede, SDK bug),
+    // força loading=false após 5s. Nunca mais loading infinito.
     const safety = setTimeout(() => {
       if (mounted) {
         console.warn("[AuthProvider] emergency timeout — forcing loading=false");
@@ -177,6 +185,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = async () => {
     await supabase.auth.signOut();
+    setSession(null);
     setProfile(null);
   };
 

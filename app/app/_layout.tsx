@@ -165,20 +165,18 @@ function RootNavigator() {
       // Usa === false (não !value) para que undefined (migration 048
       // ainda não aplicada) seja tratado como "já completou" e não
       // bloqueie users existentes.
-      if (!inSimulator) {
+      //
+      // NÃO redirecionar se user está no onboarding ou verification:
+      // o perfil é salvo no step 4 (has_completed_tutorial=false) mas
+      // o fluxo continua no step 5 (fotos) → verification. Redirecionar
+      // aqui arrancaria o user do fluxo.
+      if (!inSimulator && !inOnboarding && !inVerification) {
         router.replace("/simulator");
       }
     } else {
-      // Logado, perfil completo, tutorial feito → destino final: (tabs)
-      //
-      // Redirecionar de (auth) e simulator.
-      // NÃO de onboarding: perfil é salvo no step 4 mas o fluxo
-      // continua no step 5 (fotos). O onboarding.tsx gerencia a
-      // própria saída via router.replace("/verification").
-      //
-      // O fetchProfile agora é protegido contra erros (não seta
-      // profile=null em caso de 401/rede) — isso impede que o
-      // routing mande users existentes pro onboarding por engano.
+      // Logado, perfil completo, tutorial feito → (tabs)
+      // Redirecionar de (auth) e simulator. NÃO de onboarding/verification
+      // que gerenciam a própria saída.
       if (inAuthGroup || inSimulator) {
         router.replace("/(tabs)");
       }
