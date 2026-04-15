@@ -1821,8 +1821,12 @@ export default function Chat() {
             <Text style={s.backIcon}>‹</Text>
           </TouchableOpacity>
 
-          {/* Avatar + nome + badge */}
-          <TouchableOpacity style={s.headerProfile} activeOpacity={0.8}>
+          {/* Avatar + nome + badge → abre perfil */}
+          <TouchableOpacity
+            style={s.headerProfile}
+            activeOpacity={0.8}
+            onPress={() => otherId && router.push(`/user/${otherId}` as any)}
+          >
             <View style={s.avatarWrap}>
               {otherPhoto && !(blindMode && messages.length < 5) ? (
                 <Image source={{ uri: otherPhoto }} style={s.headerAvatar} />

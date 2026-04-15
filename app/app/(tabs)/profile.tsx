@@ -205,6 +205,15 @@ export default function Profile() {
       <View style={styles.actionsSection}>
         <TouchableOpacity
           style={styles.actionBtn}
+          onPress={() => router.push(`/user/${user!.id}` as any)}
+        >
+          <Text style={styles.actionBtnIcon}>👁️</Text>
+          <Text style={styles.actionBtnText}>Ver como outros veem</Text>
+          <Text style={styles.actionBtnArrow}>›</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.actionBtn}
           onPress={() => router.push("/edit-profile")}
         >
           <Text style={styles.actionBtnIcon}>✏️</Text>
