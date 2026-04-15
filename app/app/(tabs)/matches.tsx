@@ -8,6 +8,7 @@ import {
   Image,
   ActivityIndicator,
   Dimensions,
+  Platform,
 } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useAuth } from "../../lib/AuthProvider";
@@ -52,6 +53,34 @@ const PHASE_COLOR: Record<JourneyPhase, string> = {
   date:     "#2E7D32",
   avaliar:  "#F57F17",
 };
+
+// ── Card scrim (gradient bottom → top for text legibility) ──
+function CardScrim() {
+  if (Platform.OS === "web") {
+    return (
+      <View
+        pointerEvents="none"
+        style={[
+          styles.cardOverlay,
+          {
+            background:
+              "linear-gradient(to top, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.45) 40%, transparent 70%)",
+          } as any,
+        ]}
+      />
+    );
+  }
+  // Native: 5 stacked layers for a smooth gradient
+  return (
+    <>
+      <View pointerEvents="none" style={[styles.cardOverlay, { height: "60%", opacity: 0.06 }]} />
+      <View pointerEvents="none" style={[styles.cardOverlay, { height: "48%", opacity: 0.12 }]} />
+      <View pointerEvents="none" style={[styles.cardOverlay, { height: "36%", opacity: 0.20 }]} />
+      <View pointerEvents="none" style={[styles.cardOverlay, { height: "26%", opacity: 0.28 }]} />
+      <View pointerEvents="none" style={[styles.cardOverlay, { height: "16%", opacity: 0.35 }]} />
+    </>
+  );
+}
 
 export default function Matches() {
   const { user } = useAuth();
@@ -200,8 +229,8 @@ export default function Matches() {
           </View>
         )}
 
-        {/* Gradient overlay — simulated with a View */}
-        <View style={styles.cardOverlay} />
+        {/* Gradient overlay — multi-layer scrim */}
+        <CardScrim />
 
         {/* Phase badge — top right */}
         <View style={[
@@ -333,11 +362,13 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     overflow: "hidden",
     backgroundColor: COLORS.border,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.06)",
     shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.13,
-    shadowRadius: 8,
-    elevation: 5,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.35,
+    shadowRadius: 16,
+    elevation: 10,
   },
   cardPhoto: {
     position: "absolute",
@@ -352,12 +383,12 @@ const styles = StyleSheet.create({
     fontSize: 52, fontWeight: "800", color: COLORS.primary,
   },
 
-  // Gradient overlay — dark scrim at bottom for text legibility
+  // Gradient overlay — base style for scrim layers
   cardOverlay: {
     position: "absolute",
     bottom: 0, left: 0, right: 0,
     height: "55%",
-    backgroundColor: "rgba(0,0,0,0.48)",
+    backgroundColor: "#000",
   },
 
   // Phase pill — top right
@@ -365,22 +396,33 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 10, right: 10,
     borderRadius: 10,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.4,
+    shadowRadius: 4,
+    elevation: 4,
   },
   phasePillText: {
     fontSize: 9, fontWeight: "800",
     color: "#FFF",
+    letterSpacing: 0.2,
   },
 
   unreadDot: {
     position: "absolute",
     bottom: 48, right: 10,
-    minWidth: 20, height: 20, borderRadius: 10,
+    minWidth: 22, height: 22, borderRadius: 11,
     backgroundColor: "#E53935",
     justifyContent: "center", alignItems: "center",
-    paddingHorizontal: 4,
+    paddingHorizontal: 5,
     borderWidth: 2, borderColor: "#FFF",
+    shadowColor: "#E53935",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.7,
+    shadowRadius: 8,
+    elevation: 6,
   },
   unreadDotText: { fontSize: 10, fontWeight: "800", color: "#FFF" },
 
@@ -389,12 +431,20 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 10, left: 10,
     borderRadius: 10,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    backgroundColor: "rgba(0,0,0,0.4)",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    borderWidth: 1,
+    borderColor: "rgba(255,215,0,0.25)",
+    shadowColor: "#FFD700",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
+    elevation: 3,
   },
   auraPillText: {
-    fontSize: 10, fontWeight: "700", color: "#FFD700",
+    fontSize: 10, fontWeight: "800", color: "#FFD700",
+    letterSpacing: 0.3,
   },
 
   // Bottom info
@@ -406,20 +456,24 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
   },
   cardName: {
-    fontSize: 16, fontWeight: "800", color: "#FFF",
+    fontSize: 17, fontWeight: "800", color: "#FFF",
+    letterSpacing: -0.3,
+    textShadowColor: "rgba(0,0,0,0.7)",
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
+  cardCity: {
+    fontSize: 11, color: "rgba(255,255,255,0.85)",
+    marginTop: 2,
     textShadowColor: "rgba(0,0,0,0.6)",
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 3,
   },
-  cardCity: {
-    fontSize: 11, color: "rgba(255,255,255,0.8)",
-    marginTop: 1,
+  cardDate: {
+    fontSize: 10, color: "rgba(255,255,255,0.65)",
+    marginTop: 3,
     textShadowColor: "rgba(0,0,0,0.5)",
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 2,
-  },
-  cardDate: {
-    fontSize: 10, color: "rgba(255,255,255,0.6)",
-    marginTop: 2,
   },
 });

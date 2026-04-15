@@ -112,25 +112,27 @@ function Scrim() {
             height: CARD_H * 0.62,
             // Cast necessário — CSS não é aceito em StyleSheet de RN
             background:
-              "linear-gradient(to top, rgba(0,0,0,0.90) 0%, rgba(0,0,0,0.58) 28%, rgba(0,0,0,0.12) 55%, transparent 72%)",
+              "linear-gradient(to top, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.72) 20%, rgba(0,0,0,0.42) 40%, rgba(0,0,0,0.12) 60%, transparent 75%)",
           } as any,
         ]}
       />
     );
   }
 
-  // Native: 8 camadas com opacidade crescente de baixo para cima
-  // O somatório em composição multiplicativa gera ~75% no bottom
+  // Native: 10 camadas com opacidade crescente de baixo para cima
+  // Mais camadas = transição mais suave, somatório ~85% no bottom
   return (
     <>
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.52, opacity: 0.07 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.45, opacity: 0.08 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.38, opacity: 0.10 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.30, opacity: 0.13 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.23, opacity: 0.16 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.17, opacity: 0.20 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.11, opacity: 0.24 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.06, opacity: 0.30 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.58, opacity: 0.05 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.50, opacity: 0.07 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.43, opacity: 0.09 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.36, opacity: 0.11 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.30, opacity: 0.14 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.24, opacity: 0.17 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.18, opacity: 0.20 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.13, opacity: 0.24 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.08, opacity: 0.28 }]} />
+      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.04, opacity: 0.32 }]} />
     </>
   );
 }
@@ -232,11 +234,19 @@ export default function SwipeCard({
       [-15, 0, 15],
       Extrapolation.CLAMP
     );
+    // Subtle scale-down while dragging — Tinder-like tactile feel
+    const scale = interpolate(
+      Math.abs(translateX.value),
+      [0, SCREEN_W * 0.4],
+      [1, 0.965],
+      Extrapolation.CLAMP
+    );
     return {
       transform: [
         { translateX: translateX.value },
         { translateY: translateY.value },
         { rotate: `${rotate}deg` },
+        { scale },
       ],
     };
   });
@@ -373,10 +383,14 @@ export default function SwipeCard({
 
       {/* ── Stamps ─────────────────────────────────── */}
       <Animated.View style={[styles.stamp, styles.stampLike, stampLikeStyle]}>
-        <Text style={styles.stampLikeText}>VAMFO</Text>
+        <View style={styles.stampLikeBg}>
+          <Text style={styles.stampLikeText}>VAMFO</Text>
+        </View>
       </Animated.View>
       <Animated.View style={[styles.stamp, styles.stampPass, stampPassStyle]}>
-        <Text style={styles.stampPassText}>NOPE</Text>
+        <View style={styles.stampPassBg}>
+          <Text style={styles.stampPassText}>NOPE</Text>
+        </View>
       </Animated.View>
     </Animated.View>
   );
@@ -591,33 +605,43 @@ const styles = StyleSheet.create({
   // ── Stamps ──
   stamp: {
     position: "absolute",
-    top: 48,
+    top: 44,
     zIndex: 10,
-    borderWidth: 3.5,
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
   },
   stampLike: {
-    left: 18,
-    borderColor: COLORS.success,
-    transform: [{ rotate: "-10deg" }],
+    left: 16,
+    transform: [{ rotate: "-12deg" }],
   },
   stampPass: {
-    right: 18,
+    right: 16,
+    transform: [{ rotate: "12deg" }],
+  },
+  stampLikeBg: {
+    backgroundColor: "rgba(74, 222, 154, 0.18)",
+    borderWidth: 3.5,
+    borderColor: COLORS.success,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  stampPassBg: {
+    backgroundColor: "rgba(224, 92, 108, 0.18)",
+    borderWidth: 3.5,
     borderColor: COLORS.error,
-    transform: [{ rotate: "10deg" }],
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
   stampLikeText: {
-    fontSize: 24,
+    fontSize: 30,
     fontWeight: TYPOGRAPHY.weight.extraBold,
     color: COLORS.success,
-    letterSpacing: 3,
+    letterSpacing: 4,
   },
   stampPassText: {
-    fontSize: 24,
+    fontSize: 30,
     fontWeight: TYPOGRAPHY.weight.extraBold,
     color: COLORS.error,
-    letterSpacing: 3,
+    letterSpacing: 4,
   },
 });
