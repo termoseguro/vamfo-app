@@ -27,6 +27,10 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const OPENROUTER_API_KEY = Deno.env.get("OPENROUTER_API_KEY")!;
+// Google AI Studio — camada gratuita própria do Google (aistudio.google.com).
+// Qualidade muito acima dos free do OpenRouter e continua custando zero
+// dentro da cota. Se ausente, a chain cai direto no OpenRouter.
+const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") ?? "";
 
 // ── CONFIG ────────────────────────────────────────────────────
 // Tudo tunável em um só lugar. Ordem dos modelos importa — menor
@@ -45,15 +49,57 @@ const CONFIG = {
   //     que garante resposta em produção.
   // Evitados: variantes ":free" de reasoning (vazam <think>), modelos
   // de código (poolside/cohere-code) e content-safety (não conversam).
+  // REFRESH 2026-07-31 — qualidade acima de custo.
+  //
+  // ERRO ANTERIOR: a chain free-tier usava nemotron-3-* e gemma-4, que
+  // são REASONING MODELS (supported_parameters inclui "reasoning").
+  // Em roleplay eles vazam o raciocínio no lugar da fala:
+  //   "Why this line doesn't work on Helena: - She's 'A Conquista'..."
+  // Nenhum filtro salva isso de forma confiável — a correção é não usar
+  // modelo de raciocínio para personagem.
+  //
+  // Custo real medido (prompt ~2000 tok + histórico + saída ~120 tok),
+  // por 1000 mensagens:
+  //   claude-haiku-4.5 .... US$ 3,20  (≈ US$ 1,2 com cache do prompt)
+  //   gpt-4o-mini ......... US$ 0,46
+  //   llama-3.3-70b ....... US$ 0,39
+  // Para baixar o custo, basta reordenar esta lista.
+  // 100% GRATUITO (app ainda sem receita — decisão do Rafa, 31/07).
+  //
+  // Restrição dura descoberta na API: dos 17 modelos free do
+  // OpenRouter, 15 são de raciocínio e 2 geram música. NÃO EXISTE
+  // free de chat puro-instruct. Então a defesa não é escolher outro
+  // modelo — é suprimir o raciocínio no payload (reasoning.exclude +
+  // effort low), encurtar o prompt e filtrar a saída.
+  //
+  // Ordem por aptidão em PT-BR conversacional.
+  // Gemini primeiro (Google AI Studio, cota gratuita própria e bem
+  // melhor em PT-BR), OpenRouter free como rede de segurança quando a
+  // cota diária do Google estourar ou a chave não estiver configurada.
+  // Nomes confirmados listando /v1beta/models com a chave real —
+  // adivinhar nome de modelo custou um 404 e uma cota esgotada:
+  //   gemini-2.0-flash → quota_exceeded (cota free zerada)
+  //   gemini-2.5-flash → http_404
+  // "gemini-flash-latest" é alias oficial: sobrevive a renomeações.
+  // Todos VERIFICADOS por sonda real (ver selftest). Descartados por
+  // teste, não por suposição:
+  //   gemini-2.0-flash ..... quota_exceeded (cota free zerada)
+  //   gemini-2.5-flash ..... http_404
+  //   gemini-2.5-flash-lite  http_404
+  //   gemini-flash-latest .. http_400 (alias rejeita nosso payload)
+  //   gemma-4-31b:free ..... rate_limited no OpenRouter
   models: [
-    { id: "nvidia/nemotron-3-super-120b-a12b:free", timeoutMs: 10_000 },
-    { id: "google/gemma-4-31b-it:free", timeoutMs: 10_000 },
-    { id: "nvidia/nemotron-3-ultra-550b-a55b:free", timeoutMs: 14_000 },
-    { id: "openai/gpt-4o-mini", timeoutMs: 12_000 },
-  ],
+    { id: "gemini-3.5-flash",                        provider: "gemini",     timeoutMs: 14_000 },
+    { id: "gemini-3.6-flash",                        provider: "gemini",     timeoutMs: 14_000 },
+    { id: "openai/gpt-oss-20b:free",                 provider: "openrouter", timeoutMs: 12_000 },
+    { id: "nvidia/nemotron-3-super-120b-a12b:free",  provider: "openrouter", timeoutMs: 14_000 },
+  ] as { id: string; provider: "gemini" | "openrouter"; timeoutMs: number }[],
+  geminiEndpoint: "https://generativelanguage.googleapis.com/v1beta/models",
   maxHistoryMessages: 20,
   maxTokens: 300,
-  temperature: 0.85,
+  // 0.85 dava respostas desconexas ("e aí bora?" → "história bonita pra
+  // contar pros netos"). 0.7 mantém personalidade e recupera coerência.
+  temperature: 0.7,
   topP: 0.9,
   maxIncomingMessageChars: 2000,
   maxStoredResponseChars: 2000,
@@ -108,8 +154,23 @@ Deno.serve(async (req: Request) => {
     }
     const jwt = authHeader.slice("Bearer ".length);
 
+    // ── 1b. Modo de autoteste (somente service_role) ────────
+    // Permite validar a geração ponta a ponta — com o prompt REAL da
+    // persona — sem precisar de um usuário logado. Fechado atrás da
+    // service_role key: na prática só o banco (que a guarda no Vault)
+    // consegue chamar. Não toca em cota, não grava mensagem.
+    const rawBody = await req.text();
+    const parsed = (() => { try { return JSON.parse(rawBody); } catch { return {}; } })();
+
+    if (parsed?.selftest === true) {
+      if (jwt !== SUPABASE_SERVICE_ROLE_KEY) {
+        return jsonError("selftest requer service_role", 403);
+      }
+      return await runSelfTest(parsed);
+    }
+
     // ── 2. Parse + validate body ────────────────────────────
-    const body = (await req.json().catch(() => ({}))) as RequestBody;
+    const body = parsed as RequestBody;
     const validation = validateBody(body);
     if (!validation.ok) return jsonError(validation.error, 400);
     const { persona_id, message, chat_id, chosen_gender } = validation.data;
@@ -417,8 +478,11 @@ async function generateReply(
 > {
   let lastErr = "no attempts";
 
-  for (const { id: model, timeoutMs } of CONFIG.models) {
-    const attempt = await callOpenRouter(model, messages, timeoutMs);
+  for (const { id: model, provider, timeoutMs } of CONFIG.models) {
+    const attempt =
+      provider === "gemini"
+        ? await callGemini(model, messages, timeoutMs)
+        : await callOpenRouter(model, messages, timeoutMs);
 
     if (attempt.kind === "ok") {
       // Pipeline de limpeza:
@@ -438,7 +502,7 @@ async function generateReply(
         continue;
       }
 
-      log("info", "openrouter_ok", { model });
+      log("info", "generation_ok", { model, provider });
       return { ok: true, content: cleaned, model };
     }
 
@@ -457,6 +521,249 @@ async function generateReply(
 type OpenRouterAttempt =
   | { kind: "ok"; content: string }
   | { kind: "err"; reason: string };
+
+/**
+ * Autoteste: roda a geração com o system_prompt REAL da persona e
+ * uma lista de mensagens de exemplo. Serve para validar provedor,
+ * chave e qualidade sem depender de um usuário logado.
+ * Só é alcançável com a service_role key (ver handler).
+ */
+async function runSelfTest(parsed: {
+  persona_slug?: string;
+  messages?: { role: string; content: string }[];
+}): Promise<Response> {
+  const slug = parsed.persona_slug ?? "a01";
+  const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false },
+  });
+
+  const { data: persona } = await admin
+    .from("ai_personas")
+    .select("system_prompt")
+    .eq("slug", slug)
+    .maybeSingle();
+
+  if (!persona?.system_prompt) {
+    return jsonError(`persona ${slug} nao encontrada`, 404);
+  }
+
+  const systemPrompt = persona.system_prompt
+    .replaceAll("{{AI_NAME}}", "Helena")
+    .replaceAll("{{AI_GENDER_PT}}", "mulher")
+    .replaceAll("{{USER_NAME}}", "Rafa")
+    .replaceAll("{{USER_GENDER_PT}}", "homem")
+    .replaceAll("{{ARCHETYPE}}", "A Conquista");
+
+  const turns = parsed.messages?.length
+    ? parsed.messages
+    : [{ role: "user", content: "e aí bora?" }];
+
+  // Quais modelos Gemini esta chave enxerga de fato? Nomes mudam
+  // entre versões da API (gemini-2.5-flash deu 404) — listar evita
+  // adivinhação.
+  let geminiModels: string[] = [];
+  if (GEMINI_API_KEY) {
+    try {
+      const lr = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${GEMINI_API_KEY}&pageSize=200`
+      );
+      const lj = await lr.json();
+      geminiModels = (lj?.models ?? [])
+        .filter((m: { supportedGenerationMethods?: string[] }) =>
+          (m.supportedGenerationMethods ?? []).includes("generateContent")
+        )
+        .map((m: { name: string }) => m.name.replace("models/", ""))
+        .filter((n: string) => /gemini|gemma/.test(n));
+    } catch (e) {
+      geminiModels = [`erro ao listar: ${String(e).slice(0, 80)}`];
+    }
+  } else {
+    geminiModels = ["GEMINI_API_KEY ausente"];
+  }
+
+  // Diagnóstico: tenta cada modelo isoladamente e reporta o motivo
+  // exato da falha (é assim que descobrimos por que o Gemini caía).
+  const diagnostics: unknown[] = [];
+  for (const m of CONFIG.models) {
+    const probe: ChatMessage[] = [
+      { role: "system", content: "Responda apenas: ok" },
+      { role: "user", content: "diga ok" },
+    ];
+    const r =
+      m.provider === "gemini"
+        ? await callGemini(m.id, probe, 12_000)
+        : await callOpenRouter(m.id, probe, 12_000);
+    diagnostics.push({
+      modelo: m.id,
+      provedor: m.provider,
+      status: r.kind === "ok" ? "OK" : `FALHOU: ${r.reason}`,
+    });
+  }
+
+  const results: unknown[] = [];
+  for (const t of turns) {
+    const msgs: ChatMessage[] = [
+      {
+        role: "system",
+        content:
+          systemPrompt +
+          `
+
+FORMATO DE SAÍDA (regra inviolável):
+- Responda APENAS com a fala de Helena. Uma única mensagem. Sem prefixo "Helena:".
+- NUNCA liste opções ou alternativas.
+- NUNCA explique seu raciocínio, nível, análise ou regra.
+- NUNCA escreva uma única palavra em inglês.`,
+      },
+      { role: "user", content: t.content },
+    ];
+    const r = await generateReply(msgs);
+    results.push(
+      r.ok
+        ? { user: t.content, ia: r.content, model: r.model }
+        : { user: t.content, erro: r.error }
+    );
+  }
+
+  return new Response(
+    JSON.stringify({ success: true, persona: slug, geminiModels, diagnostics, results }),
+    { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+  );
+}
+
+/**
+ * Google AI Studio (Gemini) — camada gratuita própria do Google.
+ *
+ * Diferenças de formato em relação ao OpenAI/OpenRouter:
+ *  • o system prompt vai em `systemInstruction`, fora de `contents`;
+ *  • os papéis são "user" e "model" (não "assistant");
+ *  • thinkingBudget 0 desliga o raciocínio nos modelos 2.5+ — é o
+ *    equivalente ao reasoning.exclude que usamos no OpenRouter.
+ *
+ * Safety: o app é 18+ e a persona "A Ousada" flerta (sem explícito).
+ * Assédio e conteúdo sexual ficam em BLOCK_ONLY_HIGH para não barrar
+ * insinuação legítima; ódio e conteúdo perigoso seguem no padrão mais
+ * restritivo. Nunca usamos BLOCK_NONE.
+ */
+async function callGemini(
+  model: string,
+  messages: ChatMessage[],
+  timeoutMs: number
+): Promise<OpenRouterAttempt> {
+  if (!GEMINI_API_KEY) return { kind: "err", reason: "no_gemini_key" };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const systemMsg = messages.find((m) => m.role === "system");
+    const contents = messages
+      .filter((m) => m.role !== "system")
+      .map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.content }],
+      }));
+
+    // thinkingConfig só existe nos modelos 2.5+. Mandar para o
+    // 2.0-flash devolve 400 INVALID_ARGUMENT e derruba o modelo da
+    // chain silenciosamente.
+    // Só a linha 2.0 não aceita thinkingConfig. Invertido de propósito:
+    // aliases como "gemini-flash-latest" resolvem para modelos novos,
+    // que TÊM raciocínio e precisam dele desligado.
+    const supportsThinking = !/gemini-2\.0/.test(model);
+    const generationConfig: Record<string, unknown> = {
+      temperature: CONFIG.temperature,
+      topP: CONFIG.topP,
+      maxOutputTokens: CONFIG.maxTokens,
+    };
+    if (supportsThinking) {
+      // Sem "pensamento": queremos a fala da personagem, não análise.
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
+    const body: Record<string, unknown> = {
+      contents,
+      generationConfig,
+      safetySettings: [
+        { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_ONLY_HIGH" },
+        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_ONLY_HIGH" },
+        { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+      ],
+    };
+    if (systemMsg) {
+      body.systemInstruction = { parts: [{ text: systemMsg.content }] };
+    }
+
+    const res = await fetch(
+      `${CONFIG.geminiEndpoint}/${model}:generateContent?key=${GEMINI_API_KEY}`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    );
+
+    if (res.status === 429) return { kind: "err", reason: "quota_exceeded" };
+    if (!res.ok) {
+      const bodyText = await res.text().catch(() => "");
+      log("warn", "gemini_http", {
+        model,
+        status: res.status,
+        body: bodyText.slice(0, 200),
+      });
+      return { kind: "err", reason: `http_${res.status}` };
+    }
+
+    const data = await res.json().catch(() => null);
+
+    // Bloqueio por safety: cai para o próximo modelo da chain
+    const blocked = data?.promptFeedback?.blockReason
+      ?? data?.candidates?.[0]?.finishReason === "SAFETY";
+    if (blocked) {
+      log("warn", "gemini_blocked", { model, reason: String(blocked) });
+      return { kind: "err", reason: "safety_blocked" };
+    }
+
+    const content: string =
+      data?.candidates?.[0]?.content?.parts
+        ?.map((p: { text?: string }) => p?.text ?? "")
+        .join("")
+        .trim() ?? "";
+
+    if (!content) return { kind: "err", reason: "empty_response" };
+    return { kind: "ok", content };
+  } catch (err) {
+    const reason =
+      (err as Error)?.name === "AbortError" ? "timeout" : "fetch_failed";
+    return { kind: "err", reason };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Marca o system prompt para cache da Anthropic (prompt caching).
+ * O bloco da persona é grande e imutável dentro de um chat, então
+ * cacheá-lo derruba bastante o custo por mensagem.
+ */
+function withAnthropicCache(messages: ChatMessage[]): unknown[] {
+  return messages.map((m, i) =>
+    i === 0 && m.role === "system"
+      ? {
+          role: "system",
+          content: [
+            {
+              type: "text",
+              text: m.content,
+              cache_control: { type: "ephemeral" },
+            },
+          ],
+        }
+      : m
+  );
+}
 
 async function callOpenRouter(
   model: string,
@@ -478,10 +785,19 @@ async function callOpenRouter(
       },
       body: JSON.stringify({
         model,
-        messages,
+        // Cache do system prompt (só Anthropic suporta via OpenRouter).
+        // O prompt da persona tem ~8000 chars e é IDÊNTICO em toda
+        // mensagem do mesmo chat — cachear corta ~60% do custo.
+        messages: model.startsWith("anthropic/")
+          ? withAnthropicCache(messages)
+          : messages,
         max_tokens: CONFIG.maxTokens,
         temperature: CONFIG.temperature,
         top_p: CONFIG.topP,
+        // Todo free é modelo de raciocínio. Pedimos o MÍNIMO de
+        // "pensamento" e que ele não venha na resposta — é o que
+        // impede o vazamento tipo "Why this line doesn't work on...".
+        reasoning: { effort: "low", exclude: true },
       }),
     });
 
@@ -589,6 +905,25 @@ function isLikelyThinking(text: string): boolean {
     /\bresponse (should|must|needs)\b/i,
     /\bmaintain (my |the )?character\b/i,
     /\bbreak (the )?character\b/i,
+
+    // ── Adicionados em 2026-07-31 ──────────────────────────────
+    // Vazamento real capturado em produção:
+    //   "Why this line doesn't work on Helena:
+    //    - She's 'A Conquista' - the pursuer, not the one being pursued"
+    // Nenhum marcador antigo pegava. O padrão é o modelo ANALISAR a
+    // personagem em vez de ENCARNAR ela — quase sempre em inglês e
+    // referindo-se a ela em terceira pessoa.
+    /\bwhy this (line|message|approach|doesn'?t|works?)\b/i,
+    /\b(this|that) (line|approach|message) (doesn'?t|won'?t|would)\b/i,
+    /\bshe'?s (the|a|an|not)\b/i,
+    /\bhe'?s (the|a|an|not)\b/i,
+    /\btriggers? (her|his|the) \b/i,
+    /\b(her|his) (persona|archetype|character|level|response)\b/i,
+    /\bthe (pursuer|pursued|archetype|persona)\b/i,
+    /\bnot the one being\b/i,
+    /^\s*-\s+\w+.*\b(is|are|would|should)\b.*:/im,   // bullet analítico
+    /\b(level|nivel|tier) \d\b.*\b(response|reply|resposta)\b/i,
+    /\bplayful skeptic\b/i,
   ];
   return markers.some((rx) => rx.test(text));
 }
