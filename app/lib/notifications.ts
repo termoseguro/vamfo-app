@@ -25,12 +25,17 @@ try { Notifications = require("expo-notifications"); } catch (_) {}
 try { Device        = require("expo-device");        } catch (_) {}
 
 // ── Foreground handler: mostra alerta mesmo com app aberto ───
-if (Notifications) {
+// Só em nativo: no web o expo-notifications loga
+// "Listening to push token changes is not yet fully supported on web"
+// e o handler não tem efeito algum — é ruído puro no console.
+if (Notifications && Platform.OS !== "web") {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
-      shouldShowAlert: true,
-      shouldPlaySound: true,
-      shouldSetBadge:  true,
+      // shouldShowAlert foi depreciado; a API atual separa banner e lista
+      shouldShowBanner: true,
+      shouldShowList:   true,
+      shouldPlaySound:  true,
+      shouldSetBadge:   true,
     }),
   });
 }
@@ -100,7 +105,10 @@ export async function registerForPushNotificationsAsync(userId: string): Promise
 export function setupNotificationResponseHandler(
   router: { push: (href: any) => void }
 ): () => void {
-  if (!Notifications) return () => {};
+  // No web o listener não tem efeito e o expo-notifications loga
+  // "Listening to push token changes is not yet fully supported on web"
+  // toda vez que a tela monta. Era a origem do ruído no console.
+  if (!Notifications || Platform.OS === "web") return () => {};
 
   const sub = Notifications.addNotificationResponseReceivedListener((response) => {
     const data = (response.notification.request.content.data ?? {}) as Record<string, string>;

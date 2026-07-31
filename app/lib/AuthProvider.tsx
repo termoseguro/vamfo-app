@@ -104,6 +104,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
+    // Declarado antes do bootstrap para poder ser CANCELADO quando ele
+    // termina. Antes o timer só era limpo no unmount, então o aviso
+    // "emergency timeout" aparecia em TODO boot saudável, aos 10s —
+    // ruído que mascarava travamentos de verdade.
+    let safety: ReturnType<typeof setTimeout>;
 
     // ── 1. Bootstrap: getSession() ──────────────────────────────
     //
@@ -135,10 +140,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch (e) {
           console.error("[AuthProvider] bootstrap error:", e);
         } finally {
+          clearTimeout(safety);          // boot concluiu: desarma o alarme
           if (mounted) setLoading(false);
         }
       })
       .catch(() => {
+        clearTimeout(safety);
         if (mounted) setLoading(false);
       });
 
@@ -172,7 +179,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // após 10s. Alinhado com o loadProfileData timeout (8s) + folga.
     // Combinado com o lock no-op no web (supabase.ts), esse fallback
     // raramente dispara — mas garante UX nunca presa.
-    const safety = setTimeout(() => {
+    safety = setTimeout(() => {
       if (mounted) {
         console.warn("[AuthProvider] emergency timeout — forcing loading=false");
         setLoading(false);

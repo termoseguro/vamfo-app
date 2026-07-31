@@ -194,9 +194,14 @@ function RootNavigator() {
       }
     } else {
       // Logado, perfil completo, tutorial feito → (tabs)
-      // Redirecionar de (auth) e simulator. NÃO de onboarding/verification
-      // que gerenciam a própria saída.
-      if (inAuthGroup || inSimulator) {
+      //
+      // BUG CORRIGIDO (31/07): a condição era só (inAuthGroup || inSimulator).
+      // Quem abria a URL raiz já logado (o caso comum: voltar em
+      // vamfo.com.br com sessão salva) caía em app/index.tsx — que é
+      // apenas um spinner — e NENHUM ramo do roteamento redirecionava.
+      // Resultado: carregamento eterno. Falta cobrir a raiz.
+      const atRoot = !segments[0];
+      if (inAuthGroup || inSimulator || atRoot) {
         router.replace("/(tabs)");
       }
     }
