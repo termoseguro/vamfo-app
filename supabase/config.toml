@@ -1,0 +1,12 @@
+# Supabase project config — versionado junto com as migrations.
+# Para edge functions específicas, declare abaixo.
+
+project_id = "vamfo"
+
+# ─── Edge Functions ────────────────────────────────────────────
+# chat-with-ai: o Gateway default recusa JWTs assinados com ES256
+# (asymmetric signing keys) com UNAUTHORIZED_UNSUPPORTED_TOKEN_ALGORITHM.
+# Desabilitamos a verificação no Gateway e validamos manualmente
+# via auth.getUser() dentro da função — mesma segurança, sem o bug.
+[functions.chat-with-ai]
+verify_jwt = false

@@ -68,7 +68,20 @@ export const GRADIENTS = {
   hero: ["#1A1A20", "#0E0E12"] as const,
   /** Glow sutil de fundo em cards destacados */
   glow: ["rgba(194,105,122,0.14)", "rgba(194,105,122,0)"] as const,
+  /** Scrim de legibilidade sobre fotos (usar com locations SCRIM_LOCATIONS) */
+  scrim: [
+    "transparent",
+    "rgba(0,0,0,0.12)",
+    "rgba(0,0,0,0.42)",
+    "rgba(0,0,0,0.72)",
+    "rgba(0,0,0,0.92)",
+  ] as const,
+  /** Fundo do momento de match — vinho profundo → quase preto */
+  match: ["#2A1218", "#14090C", "#0E0E12"] as const,
 } as const;
+
+/** Paradas do gradiente scrim (de cima para baixo do trecho) */
+export const SCRIM_LOCATIONS = [0, 0.25, 0.5, 0.75, 1] as const;
 
 // ─────────────────────────────────────────────────────────
 //  Tamanhos e espaçamentos
@@ -152,6 +165,25 @@ export const SIZES = {
 // ─────────────────────────────────────────────────────────
 //  Tipografia — pesos e famílias
 // ─────────────────────────────────────────────────────────
+/**
+ * Famílias carregadas em app/_layout.tsx via expo-font.
+ * display  = Fraunces (serifa editorial — títulos, nomes, momentos de marca)
+ * sans     = Inter (UI, corpo, labels)
+ * IMPORTANTE: ao usar family, NÃO combinar com fontWeight — no Android
+ * o peso é ignorado em fonte custom; cada peso é uma família própria.
+ */
+export const FONTS = {
+  display:          "Fraunces_600SemiBold",
+  displayBold:      "Fraunces_700Bold",
+  displayBlack:     "Fraunces_900Black",
+  displayItalic:    "Fraunces_600SemiBold_Italic",
+  sans:             "Inter_400Regular",
+  sansMedium:       "Inter_500Medium",
+  sansSemiBold:     "Inter_600SemiBold",
+  sansBold:         "Inter_700Bold",
+  sansExtraBold:    "Inter_800ExtraBold",
+} as const;
+
 export const TYPOGRAPHY = {
   weight: {
     regular:   "400" as const,
@@ -160,6 +192,7 @@ export const TYPOGRAPHY = {
     bold:      "700" as const,
     extraBold: "800" as const,
   },
+  family: FONTS,
   lineHeight: {
     tight:   1.2,
     normal:  1.5,

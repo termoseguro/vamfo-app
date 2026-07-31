@@ -1,11 +1,14 @@
-import { View, Text, StyleSheet } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../lib/theme";
 import { useProfileStats } from "../lib/useProfileStats";
 
 export default function StatsBar() {
   const { stats }  = useProfileStats();
   const { top }    = useSafeAreaInsets();
+  const router     = useRouter();
 
   return (
     <View style={[styles.container, { paddingTop: top }]}>
@@ -28,13 +31,20 @@ export default function StatsBar() {
 
         <View style={styles.divider} />
 
-        {/* ── Moedas ── */}
-        <View style={styles.stat}>
+        {/* ── Moedas — toque abre a loja ── */}
+        <TouchableOpacity
+          style={styles.stat}
+          onPress={() => router.push("/coins" as any)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir loja de coins"
+        >
           <Text style={styles.icon}>🪙</Text>
           <Text style={[styles.value, styles.coinsValue]}>
             {stats.coins.toLocaleString("pt-BR")}
           </Text>
-        </View>
+          <Ionicons name="add-circle" size={15} color="#FCD34D" style={{ marginLeft: 2 }} />
+        </TouchableOpacity>
       </View>
     </View>
   );

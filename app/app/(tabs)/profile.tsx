@@ -252,6 +252,71 @@ export default function Profile() {
         </View>
       )}
 
+      {/* ── Privacidade & Segurança (LGPD) ── */}
+      <View style={[styles.actionsSection, { marginTop: 8 }]}>
+        <Text style={styles.privacySectionLabel}>PRIVACIDADE E SEGURANÇA</Text>
+
+        <TouchableOpacity
+          style={styles.actionBtn}
+          onPress={() => router.push("/legal/historico" as any)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Ver meu histórico de Tratos"
+        >
+          <Text style={styles.actionBtnIcon}>⚖️</Text>
+          <View style={styles.actionBtnCenter}>
+            <Text style={styles.actionBtnText}>Histórico de Tratos</Text>
+            <Text style={styles.actionBtnSub}>LGPD Art. 18 II — Acesso aos dados</Text>
+          </View>
+          <Text style={[styles.actionBtnArrow, { color: COLORS.textSecondary }]}>›</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.actionBtn}
+          onPress={() => router.push("/legal/exportar-dados" as any)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Exportar todos os meus dados"
+        >
+          <Text style={styles.actionBtnIcon}>📥</Text>
+          <View style={styles.actionBtnCenter}>
+            <Text style={styles.actionBtnText}>Exportar meus dados</Text>
+            <Text style={styles.actionBtnSub}>LGPD Art. 18 V — Portabilidade</Text>
+          </View>
+          <Text style={[styles.actionBtnArrow, { color: COLORS.textSecondary }]}>›</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.actionBtn}
+          onPress={() => router.push("/legal/termos" as any)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Ler os Termos de Uso"
+        >
+          <Text style={styles.actionBtnIcon}>📄</Text>
+          <View style={styles.actionBtnCenter}>
+            <Text style={styles.actionBtnText}>Termos de Uso</Text>
+            <Text style={styles.actionBtnSub}>Regras da comunidade e do serviço</Text>
+          </View>
+          <Text style={[styles.actionBtnArrow, { color: COLORS.textSecondary }]}>›</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.actionBtn}
+          onPress={() => router.push("/legal/privacidade" as any)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Ler a Política de Privacidade"
+        >
+          <Text style={styles.actionBtnIcon}>🔒</Text>
+          <View style={styles.actionBtnCenter}>
+            <Text style={styles.actionBtnText}>Política de Privacidade</Text>
+            <Text style={styles.actionBtnSub}>Como tratamos seus dados (LGPD)</Text>
+          </View>
+          <Text style={[styles.actionBtnArrow, { color: COLORS.textSecondary }]}>›</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* ── Sair ── */}
       {confirmSignOut ? (
         <View style={styles.logoutConfirm}>
@@ -394,6 +459,16 @@ const styles = StyleSheet.create({
   actionBtnTextHighlight: { color: COLORS.primary, flex: undefined },
   actionBtnSub: { fontSize: 12, color: COLORS.primary, marginTop: 2 },
   actionBtnArrow: { fontSize: 22, color: COLORS.textSecondary, fontWeight: "300" },
+
+  // Seção LGPD
+  privacySectionLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: COLORS.textDisabled,
+    letterSpacing: 1.2,
+    marginLeft: 4,
+    marginBottom: 4,
+  },
 
   // Logout
   logoutBtn: {

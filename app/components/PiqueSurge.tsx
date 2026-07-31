@@ -31,6 +31,7 @@ import Animated, {
   Easing,
 } from "react-native-reanimated";
 import Svg, { Circle } from "react-native-svg";
+import { Ionicons } from "@expo/vector-icons";
 import { COLORS } from "../lib/theme";
 
 let Haptics: any = null;
@@ -213,7 +214,7 @@ export default function PiqueSurge({ onComplete, disabled }: Props) {
         >
           <View style={styles.btn}>
             <View style={styles.btnGloss} />
-            <Text style={styles.btnIcon}>⚡</Text>
+            <Ionicons name="flash" size={26} color="#FFF" style={styles.btnIcon} />
             <Text style={styles.btnLabel}>PIQUE</Text>
           </View>
         </Pressable>
@@ -313,7 +314,7 @@ const styles = StyleSheet.create({
     height: "50%",
     backgroundColor: "rgba(255,255,255,0.14)",
   },
-  btnIcon: { fontSize: 26, zIndex: 1 },
+  btnIcon: { zIndex: 1 },
   btnLabel: {
     fontSize: 8,
     color: "#FFF",

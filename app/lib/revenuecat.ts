@@ -114,3 +114,70 @@ export function getPurchases(): PurchasesModule | null {
 
 export const isRevenueCatAvailable = (): boolean =>
   Platform.OS !== "web" && pickApiKey() !== null;
+
+// ─────────────────────────────────────────────────────────────
+//  Consumíveis — Loja de VamfoCoins
+//  Convenção de product id nas lojas/RevenueCat:
+//    vamfo_coins_<package_id>   (ex.: vamfo_coins_popular)
+//  O crédito NUNCA acontece no client: após a compra, o app chama
+//  a edge function credit-coins, que valida a transação na API do
+//  RevenueCat e credita via RPC service_role (migration 060).
+// ─────────────────────────────────────────────────────────────
+
+export const COIN_PRODUCT_PREFIX = "vamfo_coins_";
+
+export type CoinStoreProduct = {
+  packageId: string;      // id em coin_packages (starter/popular/...)
+  productId: string;      // id na loja (vamfo_coins_starter)
+  priceString: string;    // preço localizado da loja (fonte da verdade)
+};
+
+/** Busca os produtos de coins na loja (preço localizado). */
+export async function getCoinProducts(
+  packageIds: string[]
+): Promise<CoinStoreProduct[]> {
+  const Px = loadPurchases();
+  if (!Px || !isRevenueCatAvailable()) return [];
+  try {
+    const ids = packageIds.map((p) => `${COIN_PRODUCT_PREFIX}${p}`);
+    const products = await Px.getProducts(ids, "NON_SUBSCRIPTION" as any);
+    return products.map((p: any) => ({
+      packageId: String(p.identifier).replace(COIN_PRODUCT_PREFIX, ""),
+      productId: p.identifier,
+      priceString: p.priceString,
+    }));
+  } catch (err) {
+    console.warn("[RevenueCat] getCoinProducts falhou:", err);
+    return [];
+  }
+}
+
+/**
+ * Compra um pacote de coins. Retorna a transaction id da loja
+ * para o caller validar/creditar via edge function credit-coins.
+ */
+export async function purchaseCoinProduct(
+  packageId: string
+): Promise<{ ok: true; transactionId: string } | { ok: false; cancelled?: boolean; error?: string }> {
+  const Px = loadPurchases();
+  if (!Px || !isRevenueCatAvailable()) {
+    return { ok: false, error: "unavailable" };
+  }
+  try {
+    const ids = [`${COIN_PRODUCT_PREFIX}${packageId}`];
+    const products = await Px.getProducts(ids, "NON_SUBSCRIPTION" as any);
+    if (!products.length) return { ok: false, error: "product_not_found" };
+
+    const result: any = await Px.purchaseStoreProduct(products[0]);
+    const txId =
+      result?.transaction?.transactionIdentifier ??
+      result?.transactionIdentifier ??
+      null;
+    if (!txId) return { ok: false, error: "no_transaction_id" };
+    return { ok: true, transactionId: String(txId) };
+  } catch (err: any) {
+    if (err?.userCancelled) return { ok: false, cancelled: true };
+    console.warn("[RevenueCat] purchaseCoinProduct falhou:", err);
+    return { ok: false, error: err?.message ?? "purchase_failed" };
+  }
+}

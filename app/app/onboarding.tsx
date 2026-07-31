@@ -148,6 +148,20 @@ function StepName({
 }
 
 // ─── Step 1: Data de nascimento ───────────────────────────────
+// 18+ obrigatório. O picker nativo já restringe os anos, mas no web
+// o <input type=date> aceita digitação livre — validamos aqui E no
+// banco (trigger da migration 057). Defesa em profundidade.
+export function ageFromBirthday(value: string): number | null {
+  if (!value) return null;
+  const birth = new Date(value);
+  if (isNaN(birth.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - birth.getFullYear();
+  const m = now.getMonth() - birth.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < birth.getDate())) age--;
+  return age;
+}
+
 function StepBirthday({
   value,
   onChange,
@@ -155,6 +169,9 @@ function StepBirthday({
   value: string;
   onChange: (d: string) => void;
 }) {
+  const age = ageFromBirthday(value);
+  const underage = age !== null && age < 18;
+
   return (
     <View>
       <StepTitle
@@ -162,6 +179,13 @@ function StepBirthday({
         subtitle="Sua idade será exibida no perfil."
       />
       <BirthdayPicker value={value} onChange={onChange} />
+      {underage && (
+        <View style={sc.ageWarn}>
+          <Text style={sc.ageWarnText}>
+            O VAMFO é exclusivo para maiores de 18 anos.
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -226,12 +250,17 @@ const ORIENTATION_OPTIONS = [
 function StepOrientation({
   orientation,
   setOrientation,
+  skipped,
+  setSkipped,
 }: {
   orientation: string[];
   setOrientation: (v: string[]) => void;
+  skipped: boolean;
+  setSkipped: (v: boolean) => void;
 }) {
   function toggle(val: string) {
     selectionFeedback();
+    setSkipped(false);
     setOrientation(
       orientation.includes(val)
         ? orientation.filter((v) => v !== val)
@@ -239,11 +268,17 @@ function StepOrientation({
     );
   }
 
+  function toggleSkip() {
+    selectionFeedback();
+    setSkipped(!skipped);
+    if (!skipped) setOrientation([]);
+  }
+
   return (
     <View>
       <StepTitle
         title={"Com quem você\nse conecta?"}
-        subtitle="Você pode selecionar mais de uma opção."
+        subtitle="Opcional — rótulos são seus, não nossos. Você pode selecionar mais de um, ou nenhum."
       />
       {ORIENTATION_OPTIONS.map((opt) => (
         <SelectRow
@@ -253,6 +288,11 @@ function StepOrientation({
           onPress={() => toggle(opt.value)}
         />
       ))}
+      <SelectRow
+        label="Prefiro não rotular"
+        selected={skipped}
+        onPress={toggleSkip}
+      />
     </View>
   );
 }
@@ -577,6 +617,7 @@ export default function Onboarding() {
   const [gender,      setGender]      = useState("");
   const [showGender,  setShowGender]  = useState(true);
   const [orientation, setOrientation] = useState<string[]>([]);
+  const [orientationSkipped, setOrientationSkipped] = useState(false);
   const [preference,  setPreference]  = useState("");
   const [photos,      setPhotos]      = useState<OnboardingPhoto[]>([]);
 
@@ -600,9 +641,12 @@ export default function Onboarding() {
   function canContinue(): boolean {
     switch (step) {
       case 0: return name.trim().length >= 2;
-      case 1: return birthday !== "";
+      case 1: {
+        const age = ageFromBirthday(birthday);
+        return age !== null && age >= 18; // 18+ obrigatório (B1)
+      }
       case 2: return gender !== "";
-      case 3: return orientation.length > 0;
+      case 3: return orientation.length > 0 || orientationSkipped; // rótulo é opcional
       case 4: return preference !== "";
       case 5: return photos.some((p) => p.position === 1); // foto principal obrigatória
       default: return false;
@@ -730,6 +774,8 @@ export default function Onboarding() {
             <StepOrientation
               orientation={orientation}
               setOrientation={setOrientation}
+              skipped={orientationSkipped}
+              setSkipped={setOrientationSkipped}
             />
           )}
           {step === 4 && (
@@ -846,6 +892,22 @@ const sc = StyleSheet.create({
     color: "#FFF",
     fontWeight: TYPOGRAPHY.weight.bold,
     lineHeight: 15,
+  },
+
+  // Aviso de idade mínima (18+)
+  ageWarn: {
+    backgroundColor: COLORS.errorSurface,
+    borderWidth: 1,
+    borderColor: COLORS.error,
+    borderRadius: SIZES.radius.sm,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginTop: 14,
+  },
+  ageWarnText: {
+    color: COLORS.error,
+    fontSize: 13,
+    lineHeight: 19,
   },
 
   // Toggle row

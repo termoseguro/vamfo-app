@@ -1,24 +1,18 @@
 /**
  * SwipeCard.tsx
  * ─────────────────────────────────────────────────────────────
- * Card de descoberta premium:
- *  • Aspect ratio 4:5 (base 1080×1350)
- *  • Física real: rotação ±15°, spring-back com massa/damping
+ * Card de descoberta premium (v2):
+ *  • Multi-foto: tap zones esq/dir + barra segmentada (stories)
+ *  • Gesto via react-native-gesture-handler (UI thread, 1:1)
+ *  • Haptic ao cruzar o threshold de decisão
+ *  • Scrim com LinearGradient real (web + native idênticos)
+ *  • expo-image com crossfade + cache
  *  • Stamps VAMFO (verde) / NOPE (vermelho) via Reanimated
- *  • Gradient scrim: CSS nativo no web, 8 camadas no native
- *  • 60 fps — transforms na UI thread via useAnimatedStyle
  */
 
-import React, { useRef } from "react";
-import {
-  View,
-  Text,
-  Image,
-  StyleSheet,
-  PanResponder,
-  Dimensions,
-  Platform,
-} from "react-native";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { View, Text, StyleSheet, Dimensions, Platform } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -26,8 +20,12 @@ import Animated, {
   withTiming,
   interpolate,
   Extrapolation,
+  runOnJS,
 } from "react-native-reanimated";
-import { COLORS, SIZES, TYPOGRAPHY } from "../lib/theme";
+import { Image } from "expo-image";
+import { LinearGradient } from "expo-linear-gradient";
+import * as Haptics from "expo-haptics";
+import { COLORS, SIZES, TYPOGRAPHY, FONTS, GRADIENTS, SCRIM_LOCATIONS } from "../lib/theme";
 
 // ─── Dimensões exportadas ─────────────────────────────────────
 // Outros componentes (ex: index.tsx) importam para alinhar o
@@ -42,7 +40,7 @@ export const CARD_H = Math.min(
 
 // ─── Física do swipe ──────────────────────────────────────────
 const SWIPE_THRESHOLD = 88;
-const SWIPE_VELOCITY  = 0.35;
+const SWIPE_VELOCITY  = 420; // px/s (gesture-handler usa velocity absoluta)
 
 // Spring realista: peso suave + overshooting mínimo
 const SPRING_BACK = {
@@ -51,6 +49,9 @@ const SPRING_BACK = {
   mass: 0.85,
   overshootClamping: false,
 };
+
+// Fração da largura que funciona como tap zone de navegação de foto
+const PHOTO_NAV_ZONE = 0.32;
 
 // ─── Tipos ────────────────────────────────────────────────────
 export type SwipeProfile = {
@@ -64,8 +65,12 @@ export type SwipeProfile = {
   is_top_rated:         boolean;
   is_verified?:         boolean;
   is_recently_active?:  boolean;
+  /** Perfil criado há <72h — destaque Fresh Faces (migration 058) */
+  is_new_profile?:      boolean;
   interests:            string[];
   photo_url:            string | null;
+  /** Todas as fotos em ordem de posição — habilita navegação no card */
+  photo_urls?:          string[];
   availability_status:  string | null;
   distance_km:          number | null;
   is_blind_mode?:       boolean;
@@ -98,44 +103,14 @@ function distanceLabel(km: number): string {
   return `${km} km · ~${Math.round(km * 1.5)} min de carro`;
 }
 
-// ─── Scrim (gradient de baixo para cima) ─────────────────────
-// Web: um único div com CSS gradient perfeito
-// Native: 8 camadas sobrepostas simulando gradiente suave
-function Scrim() {
-  if (Platform.OS === "web") {
-    return (
-      <View
-        pointerEvents="none"
-        style={[
-          styles.scrimBase,
-          {
-            height: CARD_H * 0.62,
-            // Cast necessário — CSS não é aceito em StyleSheet de RN
-            background:
-              "linear-gradient(to top, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.72) 20%, rgba(0,0,0,0.42) 40%, rgba(0,0,0,0.12) 60%, transparent 75%)",
-          } as any,
-        ]}
-      />
-    );
-  }
-
-  // Native: 10 camadas com opacidade crescente de baixo para cima
-  // Mais camadas = transição mais suave, somatório ~85% no bottom
-  return (
-    <>
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.58, opacity: 0.05 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.50, opacity: 0.07 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.43, opacity: 0.09 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.36, opacity: 0.11 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.30, opacity: 0.14 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.24, opacity: 0.17 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.18, opacity: 0.20 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.13, opacity: 0.24 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.08, opacity: 0.28 }]} />
-      <View pointerEvents="none" style={[styles.scrimBase, { height: CARD_H * 0.04, opacity: 0.32 }]} />
-    </>
-  );
-}
+const hapticImpact = () => {
+  if (Platform.OS === "web") return;
+  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+};
+const hapticSelect = () => {
+  if (Platform.OS === "web") return;
+  Haptics.selectionAsync().catch(() => {});
+};
 
 // ════════════════════════════════════════════════════════════════
 //  COMPONENTE PRINCIPAL
@@ -156,12 +131,33 @@ export default function SwipeCard({
   // ── Shared values (UI thread) ─────────────────────────────
   const translateX = useSharedValue(0);
   const translateY = useSharedValue(0);
+  // 0 = dentro do threshold, ±1 = zona de commit (para haptic único)
+  const commitZone = useSharedValue(0);
 
   const age      = calcAge(profile.birthday);
   const availCfg = profile.availability_status
     ? AVAILABILITY_CONFIG[profile.availability_status]
     : null;
   const isBlind  = !!profile.is_blind_mode || globalBlind;
+
+  // ── Multi-foto ────────────────────────────────────────────
+  const photos: string[] = useMemo(
+    () =>
+      profile.photo_urls?.length
+        ? profile.photo_urls
+        : profile.photo_url
+          ? [profile.photo_url]
+          : [],
+    [profile.photo_urls, profile.photo_url]
+  );
+  const [photoIndex, setPhotoIndex] = useState(0);
+  const currentPhoto = photos[Math.min(photoIndex, photos.length - 1)] ?? null;
+
+  // Prefetch da próxima foto para troca instantânea
+  useEffect(() => {
+    const next = photos[photoIndex + 1];
+    if (next) Image.prefetch(next).catch(() => {});
+  }, [photoIndex, photos]);
 
   // Refs para manter callbacks sempre atualizadas (evita stale closure)
   const onLikeRef = useRef(onLike);
@@ -171,60 +167,69 @@ export default function SwipeCard({
   onPassRef.current = onPass;
   onTapRef.current  = onTap;
 
-  // Rastreia se houve movimento real (distingue tap de swipe)
-  const didDrag = useRef(false);
+  // Tap: bordas navegam fotos, centro abre o perfil
+  function handleTapAt(x: number) {
+    if (photos.length > 1 && !isBlind) {
+      if (x < CARD_W * PHOTO_NAV_ZONE) {
+        if (photoIndex > 0) { hapticSelect(); setPhotoIndex(photoIndex - 1); }
+        return;
+      }
+      if (x > CARD_W * (1 - PHOTO_NAV_ZONE)) {
+        if (photoIndex < photos.length - 1) { hapticSelect(); setPhotoIndex(photoIndex + 1); }
+        return;
+      }
+    }
+    onTapRef.current?.();
+  }
 
-  // ── PanResponder (JS thread → shared values) ──────────────
-  const panResponder = useRef(
-    PanResponder.create({
-      // Captura toque desde o início para detectar taps
-      onStartShouldSetPanResponder:       () => true,
-      onMoveShouldSetPanResponder:        (_, g) => Math.abs(g.dx) > 6,
-      onPanResponderTerminationRequest:   () => false,
+  function commitSwipe(dir: 1 | -1, velocityY: number) {
+    if (dir > 0) onLikeRef.current();
+    else         onPassRef.current();
+    // Animação fly-off (puramente visual, sem callback)
+    translateX.value = withTiming(dir * SCREEN_W * 1.6, { duration: 260 });
+    translateY.value = withTiming(velocityY * 0.08, { duration: 260 });
+  }
 
-      onPanResponderGrant: () => {
-        didDrag.current = false;
-      },
+  // ── Gestos (UI thread via worklets) ───────────────────────
+  const pan = Gesture.Pan()
+    .activeOffsetX([-10, 10]) // não captura taps nem rolagem vertical
+    .onUpdate((e) => {
+      translateX.value = e.translationX;
+      translateY.value = e.translationY * 0.22; // Y amortecido — mais realista
 
-      onPanResponderMove: (_, g) => {
-        // Só começa a mover o card se houve arrasto real
-        if (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6) {
-          didDrag.current = true;
-        }
-        if (didDrag.current) {
-          translateX.value = g.dx;
-          translateY.value = g.dy * 0.22; // Y amortecido — mais realista
-        }
-      },
-
-      onPanResponderRelease: (_, g) => {
-        // Tap: sem arrasto significativo → abrir perfil
-        if (!didDrag.current) {
-          onTapRef.current?.();
-          return;
-        }
-
-        const isSwipe =
-          Math.abs(g.dx) > SWIPE_THRESHOLD ||
-          Math.abs(g.vx) > SWIPE_VELOCITY;
-
-        if (isSwipe) {
-          const dir = g.dx > 0 ? 1 : -1;
-          // Chama callback na JS thread imediatamente (não via worklet)
-          if (dir > 0) onLikeRef.current();
-          else         onPassRef.current();
-
-          // Animação fly-off (puramente visual, sem callback)
-          translateX.value = withTiming(dir * SCREEN_W * 1.6, { duration: 260 });
-          translateY.value = withTiming(g.dy, { duration: 260 });
-        } else {
-          // Spring-back com física: oscila levemente antes de parar
-          translateX.value = withSpring(0, SPRING_BACK);
-          translateY.value = withSpring(0, SPRING_BACK);
-        }
-      },
+      // Haptic único ao entrar/sair da zona de commit
+      const zone =
+        e.translationX >  SWIPE_THRESHOLD ?  1 :
+        e.translationX < -SWIPE_THRESHOLD ? -1 : 0;
+      if (zone !== commitZone.value) {
+        commitZone.value = zone;
+        if (zone !== 0) runOnJS(hapticImpact)();
+      }
     })
-  ).current;
+    .onEnd((e) => {
+      const isSwipe =
+        Math.abs(e.translationX) > SWIPE_THRESHOLD ||
+        Math.abs(e.velocityX)    > SWIPE_VELOCITY;
+
+      if (isSwipe) {
+        const dir: 1 | -1 = (e.translationX || e.velocityX) > 0 ? 1 : -1;
+        runOnJS(commitSwipe)(dir, e.velocityY);
+      } else {
+        commitZone.value = 0;
+        // Spring-back com física: oscila levemente antes de parar
+        translateX.value = withSpring(0, SPRING_BACK);
+        translateY.value = withSpring(0, SPRING_BACK);
+      }
+    });
+
+  const tap = Gesture.Tap()
+    .maxDistance(12)
+    .onEnd((e) => {
+      runOnJS(handleTapAt)(e.x);
+    });
+
+  // Race: o primeiro gesto a ativar vence (pan exige 10px de arrasto)
+  const gesture = Gesture.Race(pan, tap);
 
   // ── Animated styles ───────────────────────────────────────
   const cardStyle = useAnimatedStyle(() => {
@@ -267,132 +272,160 @@ export default function SwipeCard({
 
   // ── Render ────────────────────────────────────────────────
   return (
-    <Animated.View
-      style={[styles.card, cardStyle]}
-      {...panResponder.panHandlers}
-    >
-      {/* ── Foto ────────────────────────────────────── */}
-      <View style={styles.photoArea}>
-        {profile.photo_url ? (
-          <Image
-            source={{ uri: profile.photo_url }}
-            style={StyleSheet.absoluteFillObject}
-            resizeMode="cover"
-            blurRadius={isBlind ? 38 : 0}
+    <GestureDetector gesture={gesture}>
+      <Animated.View style={[styles.card, cardStyle]}>
+        {/* ── Foto ────────────────────────────────────── */}
+        <View style={styles.photoArea}>
+          {currentPhoto ? (
+            <Image
+              source={{ uri: currentPhoto }}
+              style={StyleSheet.absoluteFillObject}
+              contentFit="cover"
+              transition={160}
+              recyclingKey={`${profile.id}-${photoIndex}`}
+              blurRadius={isBlind ? 38 : 0}
+            />
+          ) : (
+            <View style={[StyleSheet.absoluteFillObject, styles.photoEmpty]}>
+              <Text style={styles.photoEmptyIcon}>{isBlind ? "👁️" : "📷"}</Text>
+            </View>
+          )}
+
+          {/* Barra segmentada (stories) — só com 2+ fotos */}
+          {photos.length > 1 && !isBlind && (
+            <View style={styles.progressRow} pointerEvents="none">
+              {photos.map((_, i) => (
+                <View
+                  key={i}
+                  style={[
+                    styles.progressSeg,
+                    i === photoIndex ? styles.progressSegActive : null,
+                  ]}
+                />
+              ))}
+            </View>
+          )}
+
+          {/* Blind mode — frosted glass pill */}
+          {isBlind && (
+            <View style={styles.blindOverlay}>
+              <View style={styles.blindGlass}>
+                <Text style={styles.blindTitle}>👁️  Modo Às Cegas</Text>
+                <Text style={styles.blindSub}>Decida pela vibe, não pela foto</Text>
+              </View>
+            </View>
+          )}
+
+          {/* Gradient scrim real */}
+          <LinearGradient
+            pointerEvents="none"
+            colors={GRADIENTS.scrim}
+            locations={SCRIM_LOCATIONS}
+            style={[styles.scrim, { height: CARD_H * 0.62 }]}
           />
-        ) : (
-          <View style={[StyleSheet.absoluteFillObject, styles.photoEmpty]}>
-            <Text style={styles.photoEmptyIcon}>{isBlind ? "👁️" : "📷"}</Text>
-          </View>
-        )}
 
-        {/* Blind mode — frosted glass pill */}
-        {isBlind && (
-          <View style={styles.blindOverlay}>
-            <View style={styles.blindGlass}>
-              <Text style={styles.blindTitle}>👁️  Modo Às Cegas</Text>
-              <Text style={styles.blindSub}>Decida pela vibe, não pela foto</Text>
-            </View>
-          </View>
-        )}
-
-        {/* Gradient scrim */}
-        <Scrim />
-
-        {/* ── Conteúdo do card ──────────────────────── */}
-        <View style={styles.content}>
-          {/* Status badge */}
-          {availCfg && (
-            <View
-              style={[
-                styles.availBadge,
-                {
-                  backgroundColor: availCfg.color + "22",
-                  borderColor: availCfg.color,
-                },
-              ]}
-            >
-              <Text style={[styles.availBadgeText, { color: availCfg.color }]}>
-                {availCfg.label}
-              </Text>
-            </View>
-          )}
-
-          {/* Indicador "Online recentemente" */}
-          {profile.is_recently_active && !isBlind && (
-            <View style={styles.onlineRow}>
-              <View style={styles.onlineDot} />
-              <Text style={styles.onlineText}>Online recentemente</Text>
-            </View>
-          )}
-
-          {/* Nome + idade + badges */}
-          <View style={styles.nameRow}>
-            <Text style={styles.cardName} numberOfLines={1}>
-              {isBlind ? profile.name.split(" ")[0] : profile.name}
-            </Text>
-            {age !== null && (
-              <Text style={styles.cardAge}>{age}</Text>
-            )}
-            {profile.is_verified && !isBlind && (
-              <View style={styles.verifiedBadge}>
-                <Text style={styles.verifiedIcon}>✓</Text>
+          {/* ── Conteúdo do card ──────────────────────── */}
+          <View style={styles.content}>
+            {/* Fresh Faces — novato <72h */}
+            {profile.is_new_profile && !isBlind && (
+              <View style={styles.newBadge}>
+                <Text style={styles.newBadgeText}>✨ Novo por aqui</Text>
               </View>
             )}
-            {profile.is_top_rated && (
-              <Text style={styles.topRatedStar}>⭐</Text>
-            )}
-          </View>
 
-          {/* Localização */}
-          {!isBlind && (profile.city || profile.neighborhood) && (
-            <Text style={styles.cardCity}>
-              📍 {[profile.neighborhood, profile.city].filter(Boolean).join(", ")}
-            </Text>
-          )}
-
-          {/* Distância */}
-          {!isBlind && profile.distance_km != null && (
-            <Text style={styles.cardDistance}>
-              {distanceLabel(profile.distance_km)}
-            </Text>
-          )}
-
-          {/* Tags */}
-          <View style={styles.tagsRow}>
-            {profile.aura_score > 0 && (
-              <View style={styles.tagAura}>
-                <Text style={styles.tagAuraText}>
-                  ⭐ {Number(profile.aura_score).toFixed(1)} aura
+            {/* Status badge */}
+            {availCfg && (
+              <View
+                style={[
+                  styles.availBadge,
+                  {
+                    backgroundColor: availCfg.color + "22",
+                    borderColor: availCfg.color,
+                  },
+                ]}
+              >
+                <Text style={[styles.availBadgeText, { color: availCfg.color }]}>
+                  {availCfg.label}
                 </Text>
               </View>
             )}
-            {!isBlind && profile.job_title && (
-              <View style={styles.tag}>
-                <Text style={styles.tagText}>{profile.job_title}</Text>
+
+            {/* Indicador "Online recentemente" */}
+            {profile.is_recently_active && !isBlind && (
+              <View style={styles.onlineRow}>
+                <View style={styles.onlineDot} />
+                <Text style={styles.onlineText}>Online recentemente</Text>
               </View>
             )}
-            {profile.interests?.slice(0, 2).map((t) => (
-              <View key={t} style={styles.tag}>
-                <Text style={styles.tagText}>{t}</Text>
-              </View>
-            ))}
+
+            {/* Nome + idade + badges */}
+            <View style={styles.nameRow}>
+              <Text style={styles.cardName} numberOfLines={1}>
+                {isBlind ? profile.name.split(" ")[0] : profile.name}
+              </Text>
+              {age !== null && (
+                <Text style={styles.cardAge}>{age}</Text>
+              )}
+              {profile.is_verified && !isBlind && (
+                <View style={styles.verifiedBadge}>
+                  <Text style={styles.verifiedIcon}>✓</Text>
+                </View>
+              )}
+              {profile.is_top_rated && (
+                <Text style={styles.topRatedStar}>⭐</Text>
+              )}
+            </View>
+
+            {/* Localização */}
+            {!isBlind && (profile.city || profile.neighborhood) && (
+              <Text style={styles.cardCity}>
+                📍 {[profile.neighborhood, profile.city].filter(Boolean).join(", ")}
+              </Text>
+            )}
+
+            {/* Distância */}
+            {!isBlind && profile.distance_km != null && (
+              <Text style={styles.cardDistance}>
+                {distanceLabel(profile.distance_km)}
+              </Text>
+            )}
+
+            {/* Tags */}
+            <View style={styles.tagsRow}>
+              {profile.aura_score > 0 && (
+                <View style={styles.tagAura}>
+                  <Text style={styles.tagAuraText}>
+                    ⭐ {Number(profile.aura_score).toFixed(1)} aura
+                  </Text>
+                </View>
+              )}
+              {!isBlind && profile.job_title && (
+                <View style={styles.tag}>
+                  <Text style={styles.tagText}>{profile.job_title}</Text>
+                </View>
+              )}
+              {profile.interests?.slice(0, 2).map((t) => (
+                <View key={t} style={styles.tag}>
+                  <Text style={styles.tagText}>{t}</Text>
+                </View>
+              ))}
+            </View>
           </View>
         </View>
-      </View>
 
-      {/* ── Stamps ─────────────────────────────────── */}
-      <Animated.View style={[styles.stamp, styles.stampLike, stampLikeStyle]}>
-        <View style={styles.stampLikeBg}>
-          <Text style={styles.stampLikeText}>VAMFO</Text>
-        </View>
+        {/* ── Stamps ─────────────────────────────────── */}
+        <Animated.View style={[styles.stamp, styles.stampLike, stampLikeStyle]}>
+          <View style={styles.stampLikeBg}>
+            <Text style={styles.stampLikeText}>VAMFO</Text>
+          </View>
+        </Animated.View>
+        <Animated.View style={[styles.stamp, styles.stampPass, stampPassStyle]}>
+          <View style={styles.stampPassBg}>
+            <Text style={styles.stampPassText}>NOPE</Text>
+          </View>
+        </Animated.View>
       </Animated.View>
-      <Animated.View style={[styles.stamp, styles.stampPass, stampPassStyle]}>
-        <View style={styles.stampPassBg}>
-          <Text style={styles.stampPassText}>NOPE</Text>
-        </View>
-      </Animated.View>
-    </Animated.View>
+    </GestureDetector>
   );
 }
 
@@ -424,6 +457,30 @@ const styles = StyleSheet.create({
   },
   photoEmptyIcon: { fontSize: 48, color: COLORS.textDisabled },
 
+  // ── Barra segmentada de fotos ──
+  progressRow: {
+    position: "absolute",
+    top: 10,
+    left: 12,
+    right: 12,
+    flexDirection: "row",
+    gap: 5,
+    zIndex: 5,
+  },
+  progressSeg: {
+    flex: 1,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: "rgba(255,255,255,0.32)",
+  },
+  progressSegActive: {
+    backgroundColor: "#FFF",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.4,
+    shadowRadius: 2,
+  },
+
   // ── Blind mode ──
   blindOverlay: {
     ...StyleSheet.absoluteFillObject,
@@ -454,12 +511,11 @@ const styles = StyleSheet.create({
   },
 
   // ── Scrim ──
-  scrimBase: {
+  scrim: {
     position: "absolute",
     bottom: 0,
     left: 0,
     right: 0,
-    backgroundColor: "#000",
     zIndex: 2,
   },
 
@@ -481,6 +537,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 3,
     marginBottom: 8,
+  },
+  newBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: "rgba(74, 222, 154, 0.16)",
+    borderWidth: 1,
+    borderColor: COLORS.success,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    marginBottom: 8,
+  },
+  newBadgeText: {
+    fontSize: 12,
+    color: COLORS.success,
+    fontWeight: TYPOGRAPHY.weight.bold,
   },
   availBadgeText: { fontSize: 12, fontWeight: TYPOGRAPHY.weight.bold },
 
@@ -528,7 +599,7 @@ const styles = StyleSheet.create({
     lineHeight: 14,
   },
 
-  // Tipografia — hierarquia clara
+  // Tipografia — nome em serifa editorial (Fraunces), resto Inter
   nameRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -537,7 +608,7 @@ const styles = StyleSheet.create({
   },
   cardName: {
     fontSize: 32,
-    fontWeight: TYPOGRAPHY.weight.extraBold,  // 800
+    fontFamily: FONTS.displayBold,
     color: "#FFF",
     letterSpacing: -0.5,
     textShadowColor: "rgba(0,0,0,0.55)",
@@ -547,7 +618,7 @@ const styles = StyleSheet.create({
   },
   cardAge: {
     fontSize: 26,
-    fontWeight: TYPOGRAPHY.weight.semiBold,   // 600 — peso menor, diferente da nome
+    fontFamily: FONTS.sansMedium,
     color: "rgba(255,255,255,0.88)",
     textShadowColor: "rgba(0,0,0,0.45)",
     textShadowOffset: { width: 0, height: 1 },
@@ -557,12 +628,14 @@ const styles = StyleSheet.create({
 
   cardCity: {
     fontSize: 14,
+    fontFamily: FONTS.sans,
     color: "rgba(255,255,255,0.78)",
     marginTop: 4,
     letterSpacing: 0.2,
   },
   cardDistance: {
     fontSize: 12,
+    fontFamily: FONTS.sans,
     color: "rgba(255,255,255,0.55)",
     marginTop: 2,
     letterSpacing: 0.3,

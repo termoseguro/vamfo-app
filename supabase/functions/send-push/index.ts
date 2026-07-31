@@ -55,12 +55,37 @@ Deno.serve(async (req: Request) => {
   }
 
   // ── 1. Auth — aceita apenas service_role ─────────────────────
+  //
+  // Aceita a service_role key OU um segredo dedicado (PUSH_SHARED_SECRET).
+  // O segundo caminho existe porque o Supabase passou a ter dois formatos
+  // de chave (JWT legado e sb_secret_*): se a chave que o banco guarda no
+  // Vault não for idêntica à do runtime, a comparação falha. O segredo
+  // dedicado é imune a rotação/formato de chave.
   const authHeader = req.headers.get("Authorization") ?? "";
   if (!authHeader.startsWith("Bearer ")) {
     return jsonError("Missing authorization", 401);
   }
-  const token = authHeader.replace("Bearer ", "");
-  if (token !== SUPABASE_SERVICE_ROLE_KEY) {
+  const token = authHeader.slice("Bearer ".length).trim();
+  const sharedSecret = Deno.env.get("PUSH_SHARED_SECRET") ?? "";
+
+  const authorized =
+    (SUPABASE_SERVICE_ROLE_KEY && token === SUPABASE_SERVICE_ROLE_KEY) ||
+    (sharedSecret && token === sharedSecret);
+
+  if (!authorized) {
+    // Diagnóstico sem vazar segredo: só formato e tamanho.
+    console.error(JSON.stringify({
+      evt: "auth_mismatch",
+      recebido_len: token.length,
+      recebido_fmt: token.startsWith("eyJ") ? "jwt" : token.slice(0, 10),
+      env_service_len: SUPABASE_SERVICE_ROLE_KEY?.length ?? 0,
+      env_service_fmt: SUPABASE_SERVICE_ROLE_KEY?.startsWith("eyJ") ? "jwt"
+        : (SUPABASE_SERVICE_ROLE_KEY ?? "").slice(0, 10),
+      shared_secret_configurado: !!sharedSecret,
+    }));
+    // O detalhe fica só no log da função (Dashboard → Edge Functions →
+    // Logs). Nunca na resposta HTTP: formato de chave é informação útil
+    // para quem estiver sondando.
     return jsonError("Unauthorized", 403);
   }
 

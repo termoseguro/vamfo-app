@@ -29,6 +29,10 @@ import { COLORS, SIZES, TYPOGRAPHY } from "../lib/theme";
 import { PhotoUploader } from "../lib/PhotoUploader";
 import { BirthdayPicker } from "../lib/BirthdayPicker";
 import { HeightPicker } from "../lib/HeightPicker";
+import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
+import Svg, { Circle } from "react-native-svg";
+import MusicPicker, { type ProfileMusic } from "../components/MusicPicker";
 import {
   EDUCATION_OPTIONS,
   LOOKING_FOR_OPTIONS,
@@ -151,6 +155,71 @@ function FieldLabel({ label, optional }: { label: string; optional?: boolean }) 
   );
 }
 
+// ─── Seção colapsável ─────────────────────────────────────────
+// A tela inteira em acordeão: a complexidade some, a informação fica.
+function CollapsibleSection({
+  id,
+  title,
+  open,
+  onToggle,
+  badge,
+  children,
+}: {
+  id: string;
+  title: string;
+  open: boolean;
+  onToggle: (id: string) => void;
+  badge?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={ep.collapseWrap}>
+      <TouchableOpacity
+        style={ep.collapseHeader}
+        onPress={() => { selectionFeedback(); onToggle(id); }}
+        activeOpacity={0.7}
+      >
+        <Text style={ep.sectionEyebrow}>{title.toUpperCase()}</Text>
+        <View style={ep.collapseRight}>
+          {badge ? <Text style={ep.collapseBadge}>{badge}</Text> : null}
+          <Ionicons
+            name={open ? "chevron-up" : "chevron-down"}
+            size={16}
+            color={COLORS.textSecondary}
+          />
+        </View>
+      </TouchableOpacity>
+      {open && <View>{children}</View>}
+    </View>
+  );
+}
+
+// ─── Anel de progresso (SVG) ──────────────────────────────────
+function CompletionRing({ pct, size = 62 }: { pct: number; size?: number }) {
+  const stroke = 5;
+  const r = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const filled = circ * Math.min(pct, 100) / 100;
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <Svg width={size} height={size} style={{ position: "absolute", transform: [{ rotate: "-90deg" }] }}>
+        <Circle
+          cx={size / 2} cy={size / 2} r={r}
+          stroke={COLORS.border} strokeWidth={stroke} fill="none"
+        />
+        <Circle
+          cx={size / 2} cy={size / 2} r={r}
+          stroke={pct >= 100 ? "#FCD34D" : COLORS.primary}
+          strokeWidth={stroke} fill="none"
+          strokeDasharray={`${filled} ${circ - filled}`}
+          strokeLinecap="round"
+        />
+      </Svg>
+      <Text style={ep.ringPct}>{pct}%</Text>
+    </View>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────
 //  MAIN COMPONENT
 // ─────────────────────────────────────────────────────────────
@@ -199,6 +268,26 @@ export default function EditProfile() {
   const [prompt1A, setPrompt1A] = useState("");
   const [prompt2Q, setPrompt2Q] = useState("");
   const [prompt2A, setPrompt2A] = useState("");
+  const [prompt3Q, setPrompt3Q] = useState("");
+  const [prompt3A, setPrompt3A] = useState("");
+
+  // Música do perfil (Anthem — migration 056)
+  const [music, setMusic]                 = useState<ProfileMusic | null>(null);
+  const [musicPickerOpen, setMusicPickerOpen] = useState(false);
+
+  // Acordeão: fotos abertas por padrão, resto colapsado
+  const [openSections, setOpenSections] = useState<Set<string>>(new Set(["fotos"]));
+  function toggleSection(id: string) {
+    setOpenSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  function openSection(id: string) {
+    setOpenSections((prev) => new Set(prev).add(id));
+  }
 
   // ── Progress bar ──────────────────────────────────────────────
   const progressAnim = useRef(new Animated.Value(0)).current;
@@ -231,6 +320,19 @@ export default function EditProfile() {
     setPrompt1A(profile.prompt1_answer ?? "");
     setPrompt2Q(profile.prompt2_question ?? "");
     setPrompt2A(profile.prompt2_answer ?? "");
+    setPrompt3Q((profile as any).prompt3_question ?? "");
+    setPrompt3A((profile as any).prompt3_answer ?? "");
+    const p: any = profile;
+    setMusic(
+      p.music_track
+        ? {
+            track: p.music_track,
+            artist: p.music_artist ?? "",
+            artworkUrl: p.music_artwork_url ?? null,
+            previewUrl: p.music_preview_url ?? null,
+          }
+        : null
+    );
     fetchPhotos();
   }, [profile]);
 
@@ -239,8 +341,18 @@ export default function EditProfile() {
       supabase.from("profile_photos").select("*").eq("user_id", user!.id).order("position"),
       supabase.from("users").select("name_changes_left").eq("id", user!.id).single(),
     ]);
-    setPhotos(photosRes.data ?? []);
+    const list = photosRes.data ?? [];
+    setPhotos(list);
     setNameChangesLeft(nameRes.data?.name_changes_left ?? 1);
+
+    // Marco: 6 fotos = +30 coins (migration 057; servidor conta e é idempotente)
+    if (list.length >= 6) {
+      supabase.rpc("reward_six_photos").then(({ data }) => {
+        if (data?.rewarded) {
+          Alert.alert("Conquista! 🏆", "6 fotos no perfil — você ganhou 30 VamfoCoins!");
+        }
+      });
+    }
   }
 
   function getCompletion() {
@@ -266,6 +378,7 @@ export default function EditProfile() {
       interests,
       prompt1_answer: prompt1A,
       prompt2_answer: prompt2A,
+      prompt3_answer: prompt3A,
     });
   }
 
@@ -283,6 +396,36 @@ export default function EditProfile() {
     inputRange: [0, 1],
     outputRange: ["0%", "100%"],
   });
+
+  // ── "O que falta" — campos vazios que mais valem pontos ──────
+  // Espelha os pesos de calculateProfileCompletion (profileOptions.ts).
+  const missingFields = (() => {
+    const defs: { empty: boolean; label: string; pct: number; section: string }[] = [
+      { empty: !bio.trim(),          label: "Bio",          pct: 8, section: "identidade" },
+      { empty: photos.length === 0,  label: "Foto",         pct: 6, section: "fotos" },
+      { empty: !heightCm,            label: "Altura",       pct: 6, section: "sobre" },
+      { empty: !city.trim(),         label: "Cidade",       pct: 6, section: "sobre" },
+      { empty: !jobTitle.trim(),     label: "Profissão",    pct: 6, section: "sobre" },
+      { empty: !education,           label: "Escolaridade", pct: 6, section: "preferencias" },
+      { empty: !lookingFor,          label: "O que busca",  pct: 6, section: "preferencias" },
+      { empty: !zodiac,              label: "Signo",        pct: 3, section: "estilo" },
+      { empty: !smoking,             label: "Fuma?",        pct: 3, section: "estilo" },
+      { empty: !drinking,            label: "Bebe?",        pct: 3, section: "estilo" },
+      { empty: !exercise,            label: "Exercício",    pct: 3, section: "estilo" },
+      { empty: !pets,                label: "Pets",         pct: 3, section: "estilo" },
+      { empty: !kids,                label: "Filhos",       pct: 3, section: "estilo" },
+      { empty: languages.length === 0, label: "Idiomas",    pct: 3, section: "interesses" },
+      { empty: interests.length === 0, label: "Interesses", pct: 3, section: "interesses" },
+      { empty: !prompt1A.trim(),     label: "Prompt 1",     pct: 3, section: "prompts" },
+      { empty: !prompt2A.trim(),     label: "Prompt 2",     pct: 3, section: "prompts" },
+    ];
+    return defs.filter((d) => d.empty).sort((a, b) => b.pct - a.pct).slice(0, 4);
+  })();
+
+  // Próxima recompensa em coins
+  const nextMilestone =
+    completion < 70  ? { target: 70,  coins: 50 } :
+    completion < 100 ? { target: 100, coins: 150 } : null;
 
   // ── Save ──────────────────────────────────────────────────────
   async function handleSave() {
@@ -305,9 +448,6 @@ export default function EditProfile() {
       }
       setNameChangesLeft(nameRes.changes_left ?? 0);
     }
-
-    // Profile completion reward
-    await supabase.rpc("reward_profile_completion", { p_completion: completion });
 
     const { error } = await supabase.from("users").update({
       bio:              bio || null,
@@ -334,6 +474,12 @@ export default function EditProfile() {
       prompt1_answer:   prompt1A || null,
       prompt2_question: prompt2Q || null,
       prompt2_answer:   prompt2A || null,
+      prompt3_question: prompt3Q || null,
+      prompt3_answer:   prompt3A || null,
+      music_track:       music?.track ?? null,
+      music_artist:      music?.artist ?? null,
+      music_artwork_url: music?.artworkUrl ?? null,
+      music_preview_url: music?.previewUrl ?? null,
     }).eq("id", user!.id);
 
     if (error) {
@@ -342,9 +488,24 @@ export default function EditProfile() {
       return;
     }
 
+    // Recompensa DEPOIS do update — o servidor recalcula a completude
+    // sobre os dados novos (migration 057) e devolve o prêmio, se houver.
+    const { data: rewardRes } = await supabase.rpc("reward_profile_completion", {
+      p_completion: completion,
+    });
+
     await refreshProfile();
     setSaving(false);
-    router.back();
+
+    if (rewardRes?.reward > 0) {
+      Alert.alert(
+        "Recompensa desbloqueada! 🎉",
+        `Seu perfil chegou a ${rewardRes.completion}% — você ganhou ${rewardRes.reward} VamfoCoins!`,
+        [{ text: "Massa!", onPress: () => router.back() }]
+      );
+    } else {
+      router.back();
+    }
   }
 
   // ── Render ────────────────────────────────────────────────────
@@ -376,21 +537,9 @@ export default function EditProfile() {
         </TouchableOpacity>
       </View>
 
-      {/* Progress bar */}
+      {/* Progress bar (fina, topo) */}
       <View style={ep.progressTrack}>
         <Animated.View style={[ep.progressFill, { width: progressWidth }]} />
-      </View>
-
-      {/* Completion badge */}
-      <View style={ep.completionRow}>
-        <Text style={ep.completionText}>
-          Perfil <Text style={ep.completionPct}>{completion}%</Text> completo
-        </Text>
-        {completion < 100 && (
-          <Text style={ep.completionHint}>
-            {completion < 70 ? "70% = 50 coins" : "100% = +150 coins"}
-          </Text>
-        )}
       </View>
 
       <ScrollView
@@ -403,17 +552,82 @@ export default function EditProfile() {
         keyboardShouldPersistTaps="handled"
       >
 
+        {/* ── BANNER DE RECOMPENSA ─────────────────────────── */}
+        <View style={ep.rewardBanner}>
+          <CompletionRing pct={completion} />
+          <View style={{ flex: 1 }}>
+            {nextMilestone ? (
+              <>
+                <Text style={ep.rewardTitle}>
+                  Faltam {nextMilestone.target - completion}% para ganhar{" "}
+                  <Text style={ep.rewardCoins}>+{nextMilestone.coins} 🪙</Text>
+                </Text>
+                <Text style={ep.rewardSub}>
+                  Perfis completos aparecem mais e recebem mais matches.
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={ep.rewardTitle}>Perfil 100% completo 🏆</Text>
+                <Text style={ep.rewardSub}>Você já garantiu todas as recompensas de perfil.</Text>
+              </>
+            )}
+            {/* Marcos */}
+            <View style={ep.milestoneRow}>
+              <Text style={[ep.milestone, completion >= 70 && ep.milestoneDone]}>
+                {completion >= 70 ? "✓" : "○"} 70% · 50🪙
+              </Text>
+              <Text style={[ep.milestone, completion >= 100 && ep.milestoneDone]}>
+                {completion >= 100 ? "✓" : "○"} 100% · 150🪙
+              </Text>
+              <Text style={[ep.milestone, photos.length >= 6 && ep.milestoneDone]}>
+                {photos.length >= 6 ? "✓" : "○"} 6 fotos · 30🪙
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* ── O QUE FALTA — atalhos que abrem a seção certa ── */}
+        {missingFields.length > 0 && (
+          <View style={ep.missingRow}>
+            {missingFields.map((f) => (
+              <TouchableOpacity
+                key={f.label}
+                style={ep.missingChip}
+                onPress={() => { selectionFeedback(); openSection(f.section); }}
+                activeOpacity={0.75}
+              >
+                <Ionicons name="add" size={13} color={COLORS.primaryLight} />
+                <Text style={ep.missingChipText}>{f.label}</Text>
+                <Text style={ep.missingChipPct}>+{f.pct}%</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+
         {/* ── FOTOS ── */}
-        <SectionHeader title="Fotos" />
+        <CollapsibleSection
+          id="fotos"
+          title="Fotos"
+          open={openSections.has("fotos")}
+          onToggle={toggleSection}
+          badge={`${photos.length}/6`}
+        >
         <Text style={ep.sectionHint}>Até 6 fotos. A primeira aparece nos cards.</Text>
         <PhotoUploader
           userId={user!.id}
           photos={photos}
           onPhotosChanged={fetchPhotos}
         />
+        </CollapsibleSection>
 
         {/* ── IDENTIDADE ── */}
-        <SectionHeader title="Identidade" />
+        <CollapsibleSection
+          id="identidade"
+          title="Identidade"
+          open={openSections.has("identidade")}
+          onToggle={toggleSection}
+        >
 
         <FieldLabel label="Nome" />
         {profile?.is_verified ? (
@@ -508,8 +722,15 @@ export default function EditProfile() {
           />
         ))}
 
+        </CollapsibleSection>
+
         {/* ── BÁSICO ── */}
-        <SectionHeader title="Sobre você" />
+        <CollapsibleSection
+          id="sobre"
+          title="Sobre você"
+          open={openSections.has("sobre")}
+          onToggle={toggleSection}
+        >
 
         <FieldLabel label="Data de nascimento" />
         <BirthdayPicker value={birthday} onChange={setBirthday} />
@@ -550,14 +771,23 @@ export default function EditProfile() {
           selectionColor={COLORS.primary}
         />
 
+        </CollapsibleSection>
+
         {/* ── PREFERÊNCIAS ── */}
-        <SectionHeader title="Preferências" />
+        <CollapsibleSection
+          id="preferencias"
+          title="Preferências"
+          open={openSections.has("preferencias")}
+          onToggle={toggleSection}
+        >
 
         <FieldLabel label="Quero conhecer" />
+        {/* "other" = Todos no enum gender_type (fix f470837 — "all" não existe) */}
         {[
-          { value: "female", label: "Mulheres" },
-          { value: "male",   label: "Homens" },
-          { value: "all",    label: "Todos" },
+          { value: "female",     label: "Mulheres" },
+          { value: "male",       label: "Homens" },
+          { value: "non_binary", label: "Não-binários" },
+          { value: "other",      label: "Todos" },
         ].map((opt) => (
           <SelectRow
             key={opt.value}
@@ -581,8 +811,15 @@ export default function EditProfile() {
           onSelect={setEducation}
         />
 
+        </CollapsibleSection>
+
         {/* ── ESTILO DE VIDA ── */}
-        <SectionHeader title="Estilo de Vida" />
+        <CollapsibleSection
+          id="estilo"
+          title="Estilo de Vida"
+          open={openSections.has("estilo")}
+          onToggle={toggleSection}
+        >
 
         <FieldLabel label="Signo" optional />
         <ChipSelector options={ZODIAC_OPTIONS} selected={zodiac} onSelect={setZodiac} />
@@ -602,8 +839,15 @@ export default function EditProfile() {
         <FieldLabel label="Filhos" optional />
         <ChipSelector options={KIDS_OPTIONS} selected={kids} onSelect={setKids} />
 
+        </CollapsibleSection>
+
         {/* ── INTERESSES ── */}
-        <SectionHeader title="Interesses" />
+        <CollapsibleSection
+          id="interesses"
+          title="Interesses"
+          open={openSections.has("interesses")}
+          onToggle={toggleSection}
+        >
 
         <FieldLabel label="Idiomas" optional />
         <ChipSelector
@@ -624,15 +868,66 @@ export default function EditProfile() {
           maxMulti={8}
         />
 
+        </CollapsibleSection>
+
+        {/* ── MÚSICA ── */}
+        <CollapsibleSection
+          id="musica"
+          title="Minha música"
+          open={openSections.has("musica")}
+          onToggle={toggleSection}
+          badge={music ? "✓" : undefined}
+        >
+        <Text style={ep.sectionHint}>
+          A trilha do seu perfil — quem tem música ganha até 10% mais matches.
+        </Text>
+        {music ? (
+          <TouchableOpacity
+            style={ep.musicCard}
+            onPress={() => setMusicPickerOpen(true)}
+            activeOpacity={0.8}
+          >
+            {music.artworkUrl ? (
+              <Image source={{ uri: music.artworkUrl }} style={ep.musicArt} transition={120} />
+            ) : (
+              <View style={[ep.musicArt, ep.musicArtEmpty]}>
+                <Ionicons name="musical-notes" size={18} color={COLORS.primaryLight} />
+              </View>
+            )}
+            <View style={{ flex: 1 }}>
+              <Text style={ep.musicTrack} numberOfLines={1}>{music.track}</Text>
+              <Text style={ep.musicArtist} numberOfLines={1}>{music.artist}</Text>
+            </View>
+            <Ionicons name="swap-horizontal" size={18} color={COLORS.textSecondary} />
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={ep.musicAdd}
+            onPress={() => setMusicPickerOpen(true)}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="musical-notes-outline" size={18} color={COLORS.primary} />
+            <Text style={ep.musicAddText}>Adicionar minha música</Text>
+          </TouchableOpacity>
+        )}
+
+        </CollapsibleSection>
+
         {/* ── PROMPTS ── */}
-        <SectionHeader title="Prompts" />
+        <CollapsibleSection
+          id="prompts"
+          title="Prompts"
+          open={openSections.has("prompts")}
+          onToggle={toggleSection}
+          badge={`${[prompt1A, prompt2A, prompt3A].filter((a) => a.trim()).length}/3`}
+        >
         <Text style={ep.sectionHint}>
           Escolha uma pergunta e escreva sua resposta — ajuda outros a te conhecerem.
         </Text>
 
         <FieldLabel label="Prompt 1" optional />
         <ChipSelector
-          options={PROMPT_SUGGESTIONS.slice(0, 8).map((p) => ({ value: p, label: p }))}
+          options={PROMPT_SUGGESTIONS.slice(0, 5).map((p) => ({ value: p, label: p }))}
           selected={prompt1Q}
           onSelect={setPrompt1Q}
         />
@@ -651,7 +946,7 @@ export default function EditProfile() {
 
         <FieldLabel label="Prompt 2" optional />
         <ChipSelector
-          options={PROMPT_SUGGESTIONS.slice(8).map((p) => ({ value: p, label: p }))}
+          options={PROMPT_SUGGESTIONS.slice(5, 10).map((p) => ({ value: p, label: p }))}
           selected={prompt2Q}
           onSelect={setPrompt2Q}
         />
@@ -668,6 +963,26 @@ export default function EditProfile() {
           />
         )}
 
+        <FieldLabel label="Prompt 3" optional />
+        <ChipSelector
+          options={PROMPT_SUGGESTIONS.slice(10).map((p) => ({ value: p, label: p }))}
+          selected={prompt3Q}
+          onSelect={setPrompt3Q}
+        />
+        {prompt3Q !== "" && (
+          <TextInput
+            style={[ep.input, ep.inputPrompt]}
+            placeholder="Sua resposta..."
+            placeholderTextColor={COLORS.textDisabled}
+            multiline
+            maxLength={300}
+            value={prompt3A}
+            onChangeText={setPrompt3A}
+            selectionColor={COLORS.primary}
+          />
+        )}
+        </CollapsibleSection>
+
         {/* ── CTA SALVAR ── */}
         <TouchableOpacity
           style={[ep.cta, saving && ep.ctaDim]}
@@ -683,6 +998,15 @@ export default function EditProfile() {
         </TouchableOpacity>
 
       </ScrollView>
+
+      {/* ── Music Picker (iTunes Search) ── */}
+      <MusicPicker
+        visible={musicPickerOpen}
+        hasCurrent={!!music}
+        onSelect={setMusic}
+        onRemove={() => setMusic(null)}
+        onClose={() => setMusicPickerOpen(false)}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -806,6 +1130,161 @@ const ep = StyleSheet.create({
     lineHeight: 19,
     marginBottom: 12,
     marginTop: -4,
+  },
+
+  // ── Banner de recompensa ────────────────────────────────────
+  rewardBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+    borderRadius: SIZES.radius.lg,
+    padding: 14,
+    marginBottom: 12,
+  },
+  ringPct: {
+    fontSize: 14,
+    fontWeight: TYPOGRAPHY.weight.extraBold,
+    color: COLORS.text,
+  },
+  rewardTitle: {
+    fontSize: 14,
+    fontWeight: TYPOGRAPHY.weight.bold,
+    color: COLORS.text,
+    lineHeight: 20,
+  },
+  rewardCoins: {
+    color: "#FCD34D",
+  },
+  rewardSub: {
+    fontSize: 11,
+    color: COLORS.textSecondary,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  milestoneRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
+    marginTop: 8,
+  },
+  milestone: {
+    fontSize: 10.5,
+    color: COLORS.textDisabled,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+    letterSpacing: 0.2,
+  },
+  milestoneDone: {
+    color: COLORS.success,
+  },
+
+  // ── "O que falta" ───────────────────────────────────────────
+  missingRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 16,
+  },
+  missingChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: COLORS.primarySurface,
+    borderWidth: 1,
+    borderColor: COLORS.primaryGlow,
+    borderRadius: SIZES.radius.full,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  missingChipText: {
+    fontSize: 12,
+    color: COLORS.text,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+  },
+  missingChipPct: {
+    fontSize: 11,
+    color: COLORS.primaryLight,
+    fontWeight: TYPOGRAPHY.weight.bold,
+  },
+
+  // ── Acordeão ────────────────────────────────────────────────
+  collapseWrap: {
+    marginBottom: 4,
+  },
+  collapseHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: COLORS.borderSubtle,
+  },
+  collapseRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  collapseBadge: {
+    fontSize: 11,
+    color: COLORS.textSecondary,
+    fontWeight: TYPOGRAPHY.weight.bold,
+    backgroundColor: COLORS.surfaceHigh,
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    overflow: "hidden",
+  },
+
+  // ── Música do perfil ────────────────────────────────────────
+  musicCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: COLORS.primarySurface,
+    borderWidth: 1,
+    borderColor: COLORS.primaryGlow,
+    borderRadius: SIZES.radius.lg,
+    padding: 12,
+    marginBottom: 8,
+  },
+  musicArt: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    backgroundColor: COLORS.surfaceHigh,
+  },
+  musicArtEmpty: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  musicTrack: {
+    fontSize: 15,
+    fontWeight: TYPOGRAPHY.weight.bold,
+    color: COLORS.text,
+  },
+  musicArtist: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    marginTop: 1,
+  },
+  musicAdd: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderStyle: "dashed",
+    borderRadius: SIZES.radius.lg,
+    paddingVertical: 16,
+    marginBottom: 8,
+  },
+  musicAddText: {
+    fontSize: 14,
+    color: COLORS.primary,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
   },
 
   // ── Field label ─────────────────────────────────────────────

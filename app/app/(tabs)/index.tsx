@@ -30,9 +30,16 @@ import { supabase } from "../../lib/supabase";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
 import PiqueSurge from "../../components/PiqueSurge";
 import SwipeCard, { CARD_W, CARD_H } from "../../components/SwipeCard";
+import SkeletonCard from "../../components/SkeletonCard";
+import VamfoMatchModal from "../../components/VamfoMatchModal";
+import LikeWithCommentModal from "../../components/LikeWithCommentModal";
+import { fetchPremiumTier, type PremiumTier } from "../../lib/premiumAccess";
+import { likeUser } from "../../lib/likeUser";
 import AiTeaserCard, { type AiTeaserData } from "../../components/AiTeaserCard";
 import { type SilhouetteGender } from "../../components/SilhouetteAvatar";
 import PressableScale from "../../components/PressableScale";
+import TopPicksRibbon from "../../components/TopPicksRibbon";
+import { Ionicons } from "@expo/vector-icons";
 
 // ─── Haptics (graceful degradation) ────────────────────────
 let Haptics: { impactAsync: (s: any) => Promise<void> } | null = null;
@@ -65,9 +72,11 @@ type DiscoveryProfile = {
   prompt2_question: string | null;
   prompt2_answer: string | null;
   photo_url: string | null;
+  photo_urls?: string[];
   availability_status: string | null;
   distance_km: number | null;
   is_blind_mode?: boolean;
+  is_new_profile?: boolean;
   is_ai_teaser?: false;  // discriminante (sempre false/undefined em perfis humanos)
 };
 
@@ -295,6 +304,9 @@ export default function APista() {
   // Evita que o user veja o mesmo convite 3x seguidas ao skipar.
   const dismissedTeasers = useRef<Set<string>>(new Set());
   const [matchModal, setMatchModal]     = useState<{ name: string; photoUrl: string | null; matchId: string } | null>(null);
+  const [likeSheetOpen, setLikeSheetOpen] = useState(false);
+  const [tier, setTier]                 = useState<PremiumTier>("free");
+  const [crushAvailable, setCrushAvailable] = useState(false);
   const [myPhotoUrl, setMyPhotoUrl]     = useState<string | null>(null);
 
   // VIP
@@ -335,8 +347,7 @@ export default function APista() {
   const [submittingPassport, setSubmittingPassport] = useState(false);
 
   // Match modal animation
-  const matchScale = useRef(new Animated.Value(0.7)).current;
-  const matchOp    = useRef(new Animated.Value(0)).current;
+  // (modal de match agora é o VamfoMatchModal — animações próprias)
 
   // ── Effects ────────────────────────────────────────────────
   useEffect(() => {
@@ -396,17 +407,22 @@ export default function APista() {
     });
   }, [user?.id]);
 
+  // Tier premium — decide se o botão de like abre o sheet de comentário
   useEffect(() => {
-    if (matchModal) {
-      Animated.parallel([
-        Animated.spring(matchScale, { toValue: 1, friction: 6, useNativeDriver: true }),
-        Animated.timing(matchOp, { toValue: 1, duration: 200, useNativeDriver: true }),
-      ]).start();
-    } else {
-      matchScale.setValue(0.7);
-      matchOp.setValue(0);
-    }
-  }, [matchModal]);
+    if (!user) return;
+    fetchPremiumTier().then(setTier).catch(() => setTier("free"));
+  }, [user?.id]);
+
+  // CrushTime disponível? (check barato; falha silenciosa se 058 não aplicada)
+  useFocusEffect(
+    useCallback(() => {
+      if (!user || !profile?.is_verified) return;
+      supabase.rpc("crushtime_status").then(
+        ({ data }) => setCrushAvailable(!!data?.available),
+        () => setCrushAvailable(false)
+      );
+    }, [user?.id, profile?.is_verified])
+  );
 
   // ── Boost/Passport: carrega estado atual do servidor ──────────
   // Le boost_expires_at e passport_label da row em users.
@@ -522,20 +538,22 @@ export default function APista() {
       return;
     }
 
+    // Todas as fotos, em ordem de posição → habilita multi-foto no card
     const ids = data.map((p: any) => p.id);
     const { data: photos } = await supabase
-      .from("profile_photos").select("user_id, photo_path")
-      .in("user_id", ids).eq("position", 1);
+      .from("profile_photos").select("user_id, photo_path, position")
+      .in("user_id", ids).order("position", { ascending: true });
 
-    const photoMap: Record<string, string> = {};
+    const photoMap: Record<string, string[]> = {};
     photos?.forEach((p: any) => {
       const { data: u } = supabase.storage.from("profile-photos").getPublicUrl(p.photo_path);
-      photoMap[p.user_id] = u.publicUrl;
+      (photoMap[p.user_id] ??= []).push(u.publicUrl);
     });
 
     const newProfiles: DiscoveryProfile[] = data.map((p: any) => ({
       ...p,
-      photo_url: photoMap[p.id] ?? null,
+      photo_url: photoMap[p.id]?.[0] ?? null,
+      photo_urls: photoMap[p.id] ?? [],
     }));
 
     // Injeta os teasers da ResenhIA no batch recem-fetchado
@@ -600,19 +618,29 @@ export default function APista() {
     return !!item && (item as FeedTeaser).is_ai_teaser === true;
   }
 
-  async function handleLike() {
+  async function handleLike(comment?: string | null) {
     const p = profiles[0];
     if (!p || isTeaser(p)) return;
     impact("light");
     pushHistory(p, "like");
     // Optimistic UI: remove card imediatamente, grava em background
     advance();
-    const { data, error } = await supabase.rpc("like_user", {
-      p_liked_id: p.id,
-      p_blind: false,
-    });
+    // Comentário (Super+): vira a 1ª mensagem do chat quando der match
+    const { data, error } = await likeUser(p.id, { comment });
     if (error) console.error("like_user error:", error);
-    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
+    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id ?? "" });
+  }
+
+  // Botão de like: Super+ pode anexar mensagem (estilo Hinge).
+  // O swipe continua instantâneo — o sheet só aparece via botão.
+  function handleLikeButton() {
+    const p = profiles[0];
+    if (!p || isTeaser(p)) return;
+    if (tier === "super" || tier === "max") {
+      setLikeSheetOpen(true);
+    } else {
+      handleLike();
+    }
   }
 
   async function handleBlindLike() {
@@ -621,12 +649,9 @@ export default function APista() {
     impact("light");
     pushHistory(p, "blind");
     advance();
-    const { data, error } = await supabase.rpc("like_user", {
-      p_liked_id: p.id,
-      p_blind: true,
-    });
+    const { data, error } = await likeUser(p.id, { blind: true });
     if (error) console.error("like_user blind error:", error);
-    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id });
+    if (!error && data?.is_match) setMatchModal({ name: p.name, photoUrl: p.photo_url ?? null, matchId: data.match_id ?? "" });
   }
 
   async function handlePass() {
@@ -828,17 +853,19 @@ export default function APista() {
 
   const current = profiles[0];
 
-  // ── Loading ─────────────────────────────────────────────────
+  // ── Loading — skeleton com a geometria real do card ─────────
   if (loading && profile?.is_verified) {
     return (
       <View style={styles.centerFull}>
-        <ActivityIndicator size="large" color={COLORS.primary} />
-        <Text style={styles.loadingText}>Carregando a pista...</Text>
+        <SkeletonCard />
       </View>
     );
   }
 
-  // ── Awaiting Verification ──────────────────────────────────
+  // ── Awaiting Verification — espera produtiva ────────────────
+  // A Pista fica trancada até a aprovação, mas o tempo de espera
+  // vira tempo de setup: perfil, ResenhIA (IAs, não pessoas reais)
+  // e Jornada ficam liberados e são oferecidos aqui.
   if (profile && !profile.is_verified) {
     return (
       <View style={styles.centerFull}>
@@ -851,14 +878,34 @@ export default function APista() {
           Você será notificado assim que for aprovado.
         </Text>
         <Text style={styles.verifySubtext}>
-          Enquanto isso, complete seu perfil na aba Eu{"\n"}para ter mais visibilidade quando for aprovado.
+          Enquanto espera, deixe tudo pronto — cada uma dessas ações{"\n"}aumenta seus matches no dia 1:
         </Text>
+
         <TouchableOpacity
           style={styles.verifyProfileBtn}
-          onPress={() => router.push("/(tabs)/profile")}
+          onPress={() => router.push("/edit-profile" as any)}
           activeOpacity={0.85}
         >
-          <Text style={styles.verifyProfileBtnText}>Completar perfil</Text>
+          <Ionicons name="person-circle-outline" size={18} color="#FFF" />
+          <Text style={styles.verifyProfileBtnText}>Completar perfil · ganhe coins</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.verifyAltBtn}
+          onPress={() => router.push("/(tabs)/resenhia")}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="sparkles-outline" size={17} color={COLORS.primaryLight} />
+          <Text style={styles.verifyAltBtnText}>Treinar papo na ResenhIA</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.verifyAltBtn}
+          onPress={() => router.push("/(tabs)/jornada")}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="trophy-outline" size={17} color={COLORS.primaryLight} />
+          <Text style={styles.verifyAltBtnText}>Começar missões da Jornada</Text>
         </TouchableOpacity>
       </View>
     );
@@ -902,7 +949,7 @@ export default function APista() {
                   }
                 }}
               >
-                <Text style={[styles.boostBtnIcon, boostMinutesLeft > 0 && styles.boostBtnIconActive]}>⚡</Text>
+                <Ionicons name="flash" size={16} color={boostMinutesLeft > 0 ? "#FFD700" : COLORS.textSecondary} />
               </TouchableOpacity>
             </Animated.View>
 
@@ -918,7 +965,7 @@ export default function APista() {
               style={[styles.filterToggle, showFilters && styles.filterToggleActive]}
               onPress={() => setShowFilters((v) => !v)}
             >
-              <Text style={styles.filterToggleText}>⚙</Text>
+              <Ionicons name="options-outline" size={18} color={showFilters ? COLORS.primary : COLORS.textSecondary} />
             </TouchableOpacity>
           </View>
         </View>
@@ -976,6 +1023,25 @@ export default function APista() {
           </View>
         )}
       </View>
+
+      {/* ── CrushTime — pill quando há rodada disponível ── */}
+      {crushAvailable && (
+        <TouchableOpacity
+          style={styles.crushPill}
+          onPress={() => router.push("/crushtime" as any)}
+          activeOpacity={0.85}
+        >
+          <Text style={styles.crushPillEmoji}>💘</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.crushPillTitle}>CrushTime</Text>
+            <Text style={styles.crushPillSub}>Alguém te curtiu. Adivinha quem?</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.primaryLight} />
+        </TouchableOpacity>
+      )}
+
+      {/* ── Top Picks do Dia (Tinder) ── */}
+      <TopPicksRibbon onPress={(userId) => router.push(`/user/${userId}` as any)} />
 
       {/* ── VIP Story Rail ── */}
       {vipProfiles.length > 0 && (
@@ -1065,14 +1131,22 @@ export default function APista() {
           {/* ── Action Row — botões com física de pressão ── */}
           <View style={styles.actionRow}>
 
-            {/* Rewind ↩ — desfaz o ultimo swipe */}
+            {/* Rewind — desfaz o ultimo swipe */}
             <PressableScale
               onPress={handleRewind}
               disabled={swipeHistory.length === 0}
               style={[styles.rewindBtn, swipeHistory.length === 0 && styles.rewindBtnDisabled]}
               scaleTo={0.86}
+              pulse
+              haptic="light"
+              accessibilityLabel="Desfazer último swipe"
+              accessibilityHint="Volta o último perfil que você passou ou curtiu"
             >
-              <Text style={[styles.rewindBtnIcon, swipeHistory.length === 0 && styles.rewindBtnIconDisabled]}>↩</Text>
+              <Ionicons
+                name="arrow-undo"
+                size={22}
+                color={swipeHistory.length === 0 ? COLORS.textDisabled : "#FFD700"}
+              />
             </PressableScale>
 
             {/* Pass ✕ */}
@@ -1081,8 +1155,11 @@ export default function APista() {
               disabled={!current}
               style={styles.passBtn}
               scaleTo={0.86}
+              pulse
+              haptic="medium"
+              accessibilityLabel="Passar este perfil"
             >
-              <Text style={styles.passBtnIcon}>✕</Text>
+              <Ionicons name="close" size={28} color={COLORS.error} />
             </PressableScale>
 
             {/* Às Cegas */}
@@ -1091,92 +1168,57 @@ export default function APista() {
               disabled={!current}
               style={styles.blindBtn}
               scaleTo={0.86}
+              pulse
+              haptic="light"
+              accessibilityLabel="Curtir às cegas"
+              accessibilityHint="Manda match sem revelar sua foto até a outra pessoa também curtir"
             >
-              <Text style={styles.blindBtnIcon}>👁️</Text>
+              <Ionicons name="eye-off" size={20} color="#A78BFA" />
               <Text style={styles.blindBtnLabel}>Cegas</Text>
             </PressableScale>
 
-            {/* Pique ⚡ — press-and-hold surge */}
+            {/* Pique — press-and-hold surge */}
             <PiqueSurge onComplete={handlePiqueSurge} disabled={!current} />
 
-            {/* Like ♥ */}
+            {/* Like ♥ — Super+ abre sheet de comentário */}
             <PressableScale
-              onPress={handleLike}
+              onPress={handleLikeButton}
               disabled={!current}
               style={styles.likeBtn}
               scaleTo={0.86}
+              pulse
+              haptic="medium"
+              accessibilityLabel="Curtir este perfil"
             >
-              <Text style={styles.likeBtnIcon}>♥</Text>
+              <Ionicons name="heart" size={28} color="#FFF" />
             </PressableScale>
 
           </View>
         </View>
       )}
 
-      {/* ── DEU VAMFO Modal ── */}
-      <Modal visible={!!matchModal} transparent animationType="none">
-        <Animated.View style={[styles.matchOverlay, { opacity: matchOp }]}>
-          <Animated.View style={[styles.matchContent, { transform: [{ scale: matchScale }] }]}>
+      {/* ── DEU VAMFO — celebração unificada ── */}
+      <VamfoMatchModal
+        visible={!!matchModal}
+        otherName={matchModal?.name ?? ""}
+        otherPhotoUrl={matchModal?.photoUrl}
+        myPhotoUrl={myPhotoUrl}
+        onSendMessage={() => {
+          const id = matchModal?.matchId;
+          setMatchModal(null);
+          if (id) router.push(`/chat/${id}` as any);
+          else router.push("/(tabs)/matches");
+        }}
+        onClose={() => setMatchModal(null)}
+      />
 
-            {/* Dual avatars — them on the left, me on the right */}
-            <View style={styles.matchAvatars}>
-              {/* Their photo */}
-              <View style={[styles.matchAvatar, styles.matchAvatarLeft]}>
-                {matchModal?.photoUrl ? (
-                  <Image source={{ uri: matchModal.photoUrl }} style={styles.matchAvatarImg} />
-                ) : (
-                  <View style={[styles.matchAvatarImg, styles.matchAvatarEmpty]}>
-                    <Text style={styles.matchAvatarLetter}>
-                      {matchModal?.name.charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
-                )}
-              </View>
-
-              {/* Heart separator */}
-              <View style={styles.matchHeartBadge}>
-                <Text style={styles.matchHeartIcon}>♥</Text>
-              </View>
-
-              {/* My photo */}
-              <View style={[styles.matchAvatar, styles.matchAvatarRight]}>
-                {myPhotoUrl ? (
-                  <Image source={{ uri: myPhotoUrl }} style={styles.matchAvatarImg} />
-                ) : (
-                  <View style={[styles.matchAvatarImg, styles.matchAvatarEmpty]}>
-                    <Text style={styles.matchAvatarLetter}>
-                      {user?.email?.charAt(0).toUpperCase() ?? "?"}
-                    </Text>
-                  </View>
-                )}
-              </View>
-            </View>
-
-            <Text style={styles.matchEyebrow}>É MÚTUO</Text>
-            <Text style={styles.matchTitle}>Deu VAMFO!</Text>
-            <Text style={styles.matchSub}>
-              Você e{" "}<Text style={styles.matchName}>{matchModal?.name}</Text>{" "}se curtiram.{"\n"}
-              Quem manda a primeira mensagem?
-            </Text>
-
-            <TouchableOpacity
-              style={styles.matchChatBtn}
-              onPress={() => {
-                const id = matchModal?.matchId;
-                setMatchModal(null);
-                if (id) router.push(`/chat/${id}` as any);
-                else router.push("/(tabs)/matches");
-              }}
-            >
-              <Text style={styles.matchChatBtnText}>Mandar mensagem</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.matchSkipBtn} onPress={() => setMatchModal(null)}>
-              <Text style={styles.matchSkipText}>Continuar curtindo</Text>
-            </TouchableOpacity>
-          </Animated.View>
-        </Animated.View>
-      </Modal>
+      {/* ── Like com mensagem (Super+) ── */}
+      <LikeWithCommentModal
+        visible={likeSheetOpen}
+        targetName={current && !isTeaser(current) ? (current as DiscoveryProfile).name : ""}
+        onSubmit={(comment) => handleLike(comment)}
+        onClose={() => setLikeSheetOpen(false)}
+      />
 
       {/* ── My Status Modal ── */}
       <Modal visible={showStatusModal} transparent animationType="slide">
@@ -1286,48 +1328,105 @@ const styles = StyleSheet.create({
   // ── Header ──────────────────────────────────────────────────
   headerOuter: {
     backgroundColor: COLORS.surface,
-    borderBottomWidth: 1, borderBottomColor: COLORS.border,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
     alignItems: "center",
   },
   header: {
-    width: "100%", maxWidth: 480,
-    flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-    paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12,
+    width: "100%",
+    maxWidth: 480,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: SIZES.padding.md,
+    paddingTop: SIZES.padding.md,
+    paddingBottom: SIZES.padding.md,
   },
-  headerTitle: { fontSize: 24, fontWeight: "800", color: COLORS.text, marginBottom: 2 },
-  headerStatusSub: { fontSize: 11, color: COLORS.primary, fontWeight: "600" },
-  headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  headerTitle: {
+    fontSize: SIZES.font.xxl,
+    fontWeight: TYPOGRAPHY.weight.extraBold,
+    color: COLORS.text,
+    letterSpacing: -0.5,
+    marginBottom: 2,
+  },
+  headerStatusSub: {
+    fontSize: SIZES.font.xs,
+    color: COLORS.primary,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+  },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: SIZES.gap.sm,
+  },
   statusBtn: {
-    borderWidth: 1, borderColor: COLORS.border,
-    borderRadius: 20, paddingHorizontal: 12, paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: SIZES.radius.full,
+    paddingHorizontal: SIZES.padding.md,
+    paddingVertical: SIZES.padding.xs + 2,
   },
-  statusBtnActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primaryGlow },
-  statusBtnText: { fontSize: 12, color: COLORS.text, fontWeight: "500" },
+  statusBtnActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primaryGlow,
+  },
+  statusBtnText: {
+    fontSize: SIZES.font.sm - 1,
+    color: COLORS.text,
+    fontWeight: TYPOGRAPHY.weight.medium,
+  },
   filterToggle: {
-    width: 34, height: 34, borderRadius: 17,
-    backgroundColor: COLORS.background, borderWidth: 1, borderColor: COLORS.border,
-    justifyContent: "center", alignItems: "center",
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    justifyContent: "center",
+    alignItems: "center",
   },
-  filterToggleActive: { borderColor: COLORS.primary },
-  blindToggleActive: { borderColor: "#7C3AED", backgroundColor: "#1A1A2E" },
-  filterToggleText: { fontSize: 16, color: COLORS.textSecondary },
+  filterToggleActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primaryGlow,
+  },
 
   // Filters
   filtersPanel: {
-    width: "100%", maxWidth: 480, paddingHorizontal: 16, paddingBottom: 14,
+    width: "100%",
+    maxWidth: 480,
+    paddingHorizontal: SIZES.padding.md,
+    paddingBottom: SIZES.padding.md,
   },
   filterLabel: {
-    fontSize: 10, fontWeight: "700", color: COLORS.textSecondary,
-    textTransform: "uppercase", letterSpacing: 1, marginBottom: 6,
+    fontSize: 10,
+    fontWeight: TYPOGRAPHY.weight.bold,
+    color: COLORS.textSecondary,
+    textTransform: "uppercase",
+    letterSpacing: 1.2,
+    marginBottom: SIZES.gap.sm,
   },
   chip: {
-    borderWidth: 1, borderColor: COLORS.border, borderRadius: 18,
-    paddingHorizontal: 14, paddingVertical: 6, marginRight: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: SIZES.radius.full,
+    paddingHorizontal: SIZES.padding.md,
+    paddingVertical: SIZES.padding.xs + 2,
+    marginRight: SIZES.gap.sm,
     backgroundColor: COLORS.surface,
   },
-  chipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  chipText: { fontSize: 13, color: COLORS.text },
-  chipTextActive: { color: "#FFF", fontWeight: "600" },
+  chipActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  chipText: {
+    fontSize: SIZES.font.sm,
+    color: COLORS.text,
+    fontWeight: TYPOGRAPHY.weight.medium,
+  },
+  chipTextActive: {
+    color: "#FFF",
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+  },
 
   // ── VIP Rail ────────────────────────────────────────────────
   vipRail: {
@@ -1389,6 +1488,33 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
   },
 
+  // ── CrushTime pill ───────────────────────────────────────────
+  crushPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: COLORS.primarySurface,
+    borderWidth: 1,
+    borderColor: COLORS.primaryGlow,
+    borderRadius: SIZES.radius.lg,
+  },
+  crushPillEmoji: { fontSize: 22 },
+  crushPillTitle: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: COLORS.primaryLight,
+    letterSpacing: 0.3,
+  },
+  crushPillSub: {
+    fontSize: 11.5,
+    color: COLORS.textSecondary,
+    marginTop: 1,
+  },
+
   // ── Card por baixo (peek do próximo perfil) ─────────────────
   // Alinhado com o CARD_W/CARD_H importado de SwipeCard.tsx
   cardBehind: {
@@ -1414,9 +1540,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 14,
-    paddingHorizontal: 20,
-    paddingTop: 18,
+    gap: SIZES.gap.lg,
+    paddingHorizontal: SIZES.padding.lg,
+    paddingTop: SIZES.padding.md + 2,
     width: "100%",
     maxWidth: 480,
   },
@@ -1437,13 +1563,7 @@ const styles = StyleSheet.create({
     shadowRadius: 14,
     elevation: 10,
   },
-  passBtnIcon: {
-    fontSize: 24,
-    color: COLORS.error,
-    fontWeight: TYPOGRAPHY.weight.extraBold,
-  },
-
-  // Às Cegas 👁️ — roxo
+  // Às Cegas — roxo
   blindBtn: {
     width: 50,
     height: 50,
@@ -1459,7 +1579,6 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     elevation: 8,
   },
-  blindBtnIcon: { fontSize: 17 },
   blindBtnLabel: {
     fontSize: 7,
     color: "#A78BFA",
@@ -1483,76 +1602,6 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
     elevation: 12,
   },
-  likeBtnIcon: {
-    fontSize: 26,
-    color: "#FFF",
-    fontWeight: TYPOGRAPHY.weight.extraBold,
-  },
-
-  // ── Match Modal ──────────────────────────────────────────────
-  matchOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(8,4,12,0.97)",
-    justifyContent: "center", alignItems: "center",
-    paddingHorizontal: 32,
-  },
-  matchContent: {
-    alignItems: "center", width: "100%", maxWidth: 360,
-  },
-  matchAvatars: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 36,
-    gap: 0,
-  },
-  matchAvatar: {
-    width: 108, height: 108, borderRadius: 54,
-    borderWidth: 3, borderColor: COLORS.primary,
-    overflow: "hidden",
-    shadowColor: COLORS.primary, shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.7, shadowRadius: 16, elevation: 10,
-  },
-  matchAvatarLeft:  { marginRight: -16, zIndex: 2 },
-  matchAvatarRight: { marginLeft: -16,  zIndex: 1 },
-  matchAvatarImg:    { width: "100%", height: "100%" },
-  matchAvatarEmpty:  { justifyContent: "center", alignItems: "center", backgroundColor: COLORS.primaryDark },
-  matchAvatarLetter: { fontSize: 40, fontWeight: "800", color: "#FFF" },
-  matchHeartBadge: {
-    width: 36, height: 36, borderRadius: 18,
-    backgroundColor: COLORS.primary,
-    justifyContent: "center", alignItems: "center",
-    zIndex: 3,
-    shadowColor: COLORS.primary, shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 1, shadowRadius: 12, elevation: 12,
-  },
-  matchHeartIcon: { fontSize: 16, color: "#FFF", lineHeight: 19 },
-  matchEyebrow: {
-    fontSize: 11, fontWeight: "700", color: COLORS.primary,
-    letterSpacing: 3.5, marginBottom: 10, textTransform: "uppercase",
-  },
-  matchTitle: {
-    fontSize: 52, fontWeight: "900", color: "#FFF",
-    letterSpacing: -1.5, marginBottom: 14,
-    textShadowColor: COLORS.primary,
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 28,
-  },
-  matchSub: {
-    fontSize: 16, color: "rgba(255,255,255,0.72)",
-    textAlign: "center", lineHeight: 24, marginBottom: 36,
-  },
-  matchName: { color: "#FFF", fontWeight: "700" },
-  matchChatBtn: {
-    width: "100%", backgroundColor: COLORS.primary,
-    borderRadius: SIZES.radius.xl, height: SIZES.component.buttonLg,
-    alignItems: "center", justifyContent: "center", marginBottom: 14,
-    shadowColor: COLORS.primary, shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.55, shadowRadius: 16, elevation: 10,
-  },
-  matchChatBtnText: { fontSize: 17, fontWeight: "700", color: "#FFF", letterSpacing: 0.2 },
-  matchSkipBtn: { paddingVertical: 12 },
-  matchSkipText: { fontSize: 14, color: "rgba(255,255,255,0.38)", fontWeight: "500" },
-
   // ── Status modal ─────────────────────────────────────────────
   statusOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.6)", justifyContent: "flex-end" },
   statusSheet: {
@@ -1598,12 +1647,23 @@ const styles = StyleSheet.create({
     textAlign: "center", lineHeight: 20, marginBottom: 24,
   },
   verifyProfileBtn: {
-    borderWidth: 1, borderColor: COLORS.primary,
-    borderRadius: 22, paddingHorizontal: 28, paddingVertical: 12,
-    backgroundColor: COLORS.primaryGlow,
+    flexDirection: "row", alignItems: "center", gap: 8,
+    borderRadius: 22, paddingHorizontal: 24, paddingVertical: 13,
+    backgroundColor: COLORS.primary,
+    marginBottom: 10,
   },
   verifyProfileBtnText: {
-    fontSize: 15, fontWeight: "700", color: COLORS.primary,
+    fontSize: 15, fontWeight: "700", color: "#FFF",
+  },
+  verifyAltBtn: {
+    flexDirection: "row", alignItems: "center", gap: 8,
+    borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: 22, paddingHorizontal: 24, paddingVertical: 12,
+    backgroundColor: COLORS.surface,
+    marginBottom: 10,
+  },
+  verifyAltBtnText: {
+    fontSize: 14, fontWeight: "600", color: COLORS.text,
   },
 
   // ── Empty ────────────────────────────────────────────────────
@@ -1641,9 +1701,6 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 6,
   },
-  boostBtnIcon: { fontSize: 16, color: COLORS.textSecondary },
-  boostBtnIconActive: { color: "#FFD700" },
-
   // Passaporte — chip + clear no painel de filtros
   passportRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap" },
   passportClearBtn: {
@@ -1691,10 +1748,4 @@ const styles = StyleSheet.create({
     shadowOpacity: 0,
     elevation: 0,
   },
-  rewindBtnIcon: {
-    fontSize: 22,
-    color: "#FFD700",
-    fontWeight: TYPOGRAPHY.weight.bold,
-  },
-  rewindBtnIconDisabled: { color: COLORS.textDisabled },
 });

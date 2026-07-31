@@ -50,6 +50,19 @@ import { PERSONA_VISUAL, DEFAULT_PERSONA_VISUAL } from "../../lib/personaVisuals
 import SilhouetteAvatar, {
   type SilhouetteGender,
 } from "../../components/SilhouetteAvatar";
+import {
+  ChatBubble,
+  QuickReplies,
+  IceBreakersPanel,
+} from "../../components/ResenhiaBubble";
+import StaminaSheet from "../../components/StaminaSheet";
+import { getIceBreakers, getQuickReplies } from "../../lib/aiSuggestions";
+
+// ─── Haptics (graceful) ──────────────────────────────────────────
+let Haptics: any = null;
+try { Haptics = require("expo-haptics"); } catch {}
+const tap = (s: "light" | "medium" | "heavy" = "light") =>
+  Haptics?.impactAsync?.(s).catch(() => {});
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -127,7 +140,9 @@ function TypingIndicator({ name, accent }: { name: string; accent: string }) {
         <TypingDot delay={140} accent={accent} />
         <TypingDot delay={280} accent={accent} />
       </View>
-      <Text style={styles.typingLabel}>{name} está na vibe...</Text>
+      {name ? (
+        <Text style={styles.typingLabel}>{name} está na vibe...</Text>
+      ) : null}
     </View>
   );
 }
@@ -226,6 +241,11 @@ export default function ResenhIAScreen() {
     limit: number;
   } | null>(null);
   const [buyingStamina, setBuyingStamina] = useState(false);
+  const [staminaSheetOpen, setStaminaSheetOpen] = useState(false);
+
+  // Sugestões sorteadas por persona (frente B — ResenhIA polish)
+  const [iceBreakers, setIceBreakers] = useState<string[]>([]);
+  const [quickReplies, setQuickReplies] = useState<string[]>([]);
 
   const flatListRef = useRef<FlatList>(null);
   const visual = persona ? PERSONA_STYLE[persona.slug] ?? DEFAULT_STYLE : DEFAULT_STYLE;
@@ -267,7 +287,11 @@ export default function ResenhIAScreen() {
     const found = (personas ?? []).find(
       (p: AiPersona) => p.user_id === personaId
     );
-    if (found) setPersona(found as AiPersona);
+    if (found) {
+      setPersona(found as AiPersona);
+      // Sorteia 3 ice-breakers do bucket da persona
+      setIceBreakers(getIceBreakers(found.slug, 3));
+    }
 
     const pref = (userRow as any)?.preference ?? null;
     setUserPreference(pref);
@@ -323,15 +347,21 @@ export default function ResenhIAScreen() {
     []
   );
 
+  const handleBack = useCallback(() => {
+    tap("light");
+    if (router.canGoBack()) router.back();
+    else router.replace("/resenhia");
+  }, [router]);
+
   const handleGenderCancel = useCallback(() => {
     setShowGenderModal(false);
-    router.back();
-  }, [router]);
+    handleBack();
+  }, [handleBack]);
 
   // ── Send ──────────────────────────────────────────────────────────────────
 
-  const handleSend = useCallback(async () => {
-    const trimmed = inputText.trim();
+  const handleSend = useCallback(async (overrideText?: string) => {
+    const trimmed = (overrideText ?? inputText).trim();
     if (!trimmed || sending || !personaId) return;
 
     // Trava: user='other' precisa ter escolhido antes
@@ -372,17 +402,11 @@ export default function ResenhIAScreen() {
 
       if (!data?.success) {
         if (data?.error_code === "quota_exceeded") {
-          Alert.alert(
-            "Stamina zerada 🪫",
-            `Você usou ${data?.used ?? "?"}/${data?.daily_limit ?? "?"} msgs hoje.\nUse Vamfo Coins para desbloquear mais!`,
-            [
-              { text: "Agora não", style: "cancel" },
-              {
-                text: "Comprar Stamina (20 coins)",
-                onPress: handleBuyStamina,
-              },
-            ]
-          );
+          // StaminaSheet bonito substitui Alert.alert (frente B)
+          if (data.used != null && data.daily_limit != null) {
+            setRemainingQuota({ remaining: 0, limit: data.daily_limit });
+          }
+          setStaminaSheetOpen(true);
           setMessages((prev) => prev.filter((m) => m.id !== tempId));
           setSending(false);
           return;
@@ -436,6 +460,11 @@ export default function ResenhIAScreen() {
         return updated;
       });
 
+      // Sorteia novas quick replies pra essa rodada (frente B)
+      if (persona?.slug) {
+        setQuickReplies(getQuickReplies(persona.slug, 3));
+      }
+
       if (data.usage) {
         const { used, daily_limit: limit } = data.usage;
         setRemainingQuota({ remaining: limit - used, limit });
@@ -482,56 +511,42 @@ export default function ResenhIAScreen() {
     const used = data.used ?? 0;
     const limit = data.daily_limit ?? 15;
     setRemainingQuota({ remaining: limit - used, limit });
-    Alert.alert("Pronto! 🔋", `+${data.added ?? 10} mensagens desbloqueadas!`);
+    tap("heavy");
+    setStaminaSheetOpen(false);
   }, [personaId]);
+
+  // Quick-send: ice-breaker ou quick reply enviam imediatamente
+  // sem passar pelo input. Override do handleSend evita race.
+  const quickSend = useCallback(
+    (text: string) => {
+      if (sending || !text.trim()) return;
+      tap("light");
+      handleSend(text);
+    },
+    [sending, handleSend]
+  );
 
   // ── Render bubble ─────────────────────────────────────────────────────────
 
   const aiDisplayName = resolved?.name ?? persona?.archetype ?? "IA";
 
   const renderMessage = useCallback(
-    ({ item }: { item: ChatMessage }) => {
-      const isUser = item.role === "user";
+    ({ item, index }: { item: ChatMessage; index: number }) => {
+      // Anima slide+fade somente na bubble mais recente — evita re-animar
+      // ao scrollar de volta no histórico.
+      const isLast = index === messages.length - 1;
       return (
-        <View style={styles.bubbleRow}>
-          <View
-            style={[
-              styles.bubble,
-              isUser
-                ? styles.bubbleUser
-                : [styles.bubbleAi, { borderLeftColor: visual.accent }],
-            ]}
-          >
-            {!isUser && (
-              <View style={styles.bubbleAiTopRow}>
-                <View
-                  style={[
-                    styles.bubbleAiBadge,
-                    { backgroundColor: visual.accent + "22" },
-                  ]}
-                >
-                  <Text
-                    style={[styles.bubbleAiBadgeText, { color: visual.accent }]}
-                  >
-                    AI
-                  </Text>
-                </View>
-                <Text style={[styles.bubbleAiName, { color: visual.accent }]}>
-                  {aiDisplayName}
-                </Text>
-              </View>
-            )}
-            <Text style={[styles.bubbleText, isUser && styles.bubbleTextUser]}>
-              {item.content}
-            </Text>
-            <Text style={[styles.bubbleTime, isUser && styles.bubbleTimeUser]}>
-              {formatTime(item.created_at)}
-            </Text>
-          </View>
-        </View>
+        <ChatBubble
+          role={item.role}
+          content={item.content}
+          time={formatTime(item.created_at)}
+          accent={visual.accent}
+          aiName={item.role === "assistant" ? aiDisplayName : undefined}
+          animate={isLast}
+        />
       );
     },
-    [visual, aiDisplayName]
+    [visual.accent, aiDisplayName, messages.length]
   );
 
   // ── Loading ───────────────────────────────────────────────────────────────
@@ -582,29 +597,24 @@ export default function ResenhIAScreen() {
         style={styles.flex}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        {/* ── Header (Frosted Glass) ── */}
+        {/* ── Header (Frosted Glass, unificado, avatar grande) ── */}
         <GlassView
           colorScheme="dark"
           glassEffectStyle="regular"
           style={[styles.header, { backgroundColor: "rgba(10,10,14,0.88)" }]}
         >
-          <View style={styles.headerWordmark}>
-            <Text style={styles.wordmarkText}>Resenh</Text>
-            <Text style={[styles.wordmarkIA, { color: COLORS.primaryLight }]}>
-              IA
-            </Text>
-          </View>
-
           <View style={styles.headerMain}>
             <TouchableOpacity
-              onPress={() => router.back()}
+              onPress={handleBack}
               style={styles.backBtn}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityRole="button"
+              accessibilityLabel="Voltar"
             >
               <Text style={styles.backIcon}>←</Text>
             </TouchableOpacity>
 
-            {/* Silhueta com glow ring */}
+            {/* Silhueta com glow ring + online dot pulsante */}
             <View
               style={[
                 styles.avatarGlowRing,
@@ -617,19 +627,23 @@ export default function ResenhIAScreen() {
               <SilhouetteAvatar
                 gender={headerSilhouette}
                 accent={visual.accent}
-                size={42}
+                size={54}
               />
+              <View style={styles.onlineDotOuter}>
+                <View style={styles.onlineDotInner} />
+              </View>
             </View>
 
-            {/* Name + status */}
+            {/* Name + archetype */}
             <View style={styles.headerInfo}>
               <Text style={styles.headerName} numberOfLines={1}>
                 {aiDisplayName}
               </Text>
               <Text
-                style={[styles.headerStatus, { color: COLORS.primaryLight }]}
+                style={[styles.headerStatus, { color: visual.accent }]}
+                numberOfLines={1}
               >
-                {persona?.archetype ?? "ResenhIA"} 🟢
+                {persona?.archetype ?? "ResenhIA"}
               </Text>
             </View>
 
@@ -671,71 +685,74 @@ export default function ResenhIAScreen() {
               visual={visual}
               silhouette={headerSilhouette}
               displayName={aiDisplayName}
+              iceBreakers={iceBreakers}
+              onPickIceBreaker={quickSend}
             />
+          }
+          ListFooterComponent={
+            // Quick replies só após a última msg da IA (não no empty state)
+            messages.length > 0 &&
+            messages[messages.length - 1]?.role === "assistant" &&
+            quickReplies.length > 0 &&
+            !sending ? (
+              <QuickReplies
+                key={`qr-${messages[messages.length - 1].id}`}
+                options={quickReplies}
+                accent={visual.accent}
+                onPick={quickSend}
+              />
+            ) : null
           }
         />
 
-        {/* ── Typing indicator ── */}
+        {/* ── Typing indicator (sem nome — mais limpo) ── */}
         {sending && (
-          <TypingIndicator name={aiDisplayName} accent={visual.accent} />
+          <TypingIndicator name="" accent={visual.accent} />
         )}
 
-        {/* ── Quota exceeded banner ── */}
+        {/* ── Quota exceeded banner (abre StaminaSheet bonito) ── */}
         {quotaExceeded && (
-          <View style={styles.quotaBanner}>
+          <TouchableOpacity
+            style={styles.quotaBanner}
+            onPress={() => setStaminaSheetOpen(true)}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+          >
             <Text style={styles.quotaBannerText}>
-              🪫 Stamina esgotada ({remainingQuota!.limit}/
-              {remainingQuota!.limit} mensagens usadas)
+              🪫 Stamina esgotada — toque para recarregar
             </Text>
-            <TouchableOpacity
-              style={[styles.staminaBtn, { backgroundColor: visual.accent }]}
-              onPress={handleBuyStamina}
-              disabled={buyingStamina}
-            >
-              {buyingStamina ? (
-                <ActivityIndicator size="small" color="#FFF" />
-              ) : (
-                <Text style={styles.staminaBtnText}>
-                  Recarregar Stamina (20 coins)
-                </Text>
-              )}
-            </TouchableOpacity>
-          </View>
+          </TouchableOpacity>
         )}
 
         {/* ── Input area ── */}
         <View style={styles.inputArea}>
-          {/* Stamina counter */}
-          {remainingQuota !== null && (
-            <View style={styles.staminaRow}>
-              <Text style={styles.staminaLabel}>
-                🔋{" "}
-                <Text
-                  style={[
-                    styles.staminaCount,
-                    {
-                      color:
-                        staminaPct > 0.3 ? COLORS.textSecondary : COLORS.error,
-                    },
-                  ]}
-                >
-                  {remainingQuota.remaining}/{remainingQuota.limit} mensagens
-                  restantes
-                </Text>
+          {/* Stamina pill compacto (substitui a barra grande) */}
+          {remainingQuota !== null && !quotaExceeded && (
+            <TouchableOpacity
+              style={[
+                styles.staminaPill,
+                {
+                  borderColor:
+                    staminaPct > 0.3 ? visual.accent + "55" : COLORS.error + "55",
+                  backgroundColor:
+                    staminaPct > 0.3 ? visual.accent + "11" : COLORS.errorSurface,
+                },
+              ]}
+              onPress={() => setStaminaSheetOpen(true)}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={`${remainingQuota.remaining} de ${remainingQuota.limit} mensagens restantes — tocar para recarregar`}
+            >
+              <Text style={styles.staminaPillIcon}>🔋</Text>
+              <Text
+                style={[
+                  styles.staminaPillText,
+                  { color: staminaPct > 0.3 ? visual.accent : COLORS.error },
+                ]}
+              >
+                {remainingQuota.remaining}/{remainingQuota.limit}
               </Text>
-              <View style={styles.staminaBar}>
-                <View
-                  style={[
-                    styles.staminaFill,
-                    {
-                      width: `${staminaPct * 100}%` as any,
-                      backgroundColor:
-                        staminaPct > 0.3 ? visual.accent : COLORS.error,
-                    },
-                  ]}
-                />
-              </View>
-            </View>
+            </TouchableOpacity>
           )}
 
           <View style={styles.inputRow}>
@@ -759,7 +776,7 @@ export default function ResenhIAScreen() {
               multiline
               maxLength={2000}
               editable={!quotaExceeded && !sending}
-              onSubmitEditing={Platform.OS !== "web" ? undefined : handleSend}
+              onSubmitEditing={Platform.OS !== "web" ? undefined : () => handleSend()}
             />
             <TouchableOpacity
               style={[
@@ -768,8 +785,10 @@ export default function ResenhIAScreen() {
                 (!inputText.trim() || sending || quotaExceeded) &&
                   styles.sendBtnDisabled,
               ]}
-              onPress={handleSend}
+              onPress={() => { tap("medium"); handleSend(); }}
               disabled={!inputText.trim() || sending || quotaExceeded}
+              accessibilityRole="button"
+              accessibilityLabel="Enviar mensagem"
             >
               {sending ? (
                 <ActivityIndicator size="small" color="#FFF" />
@@ -788,6 +807,18 @@ export default function ResenhIAScreen() {
         onPick={handleGenderPick}
         onCancel={handleGenderCancel}
       />
+
+      {/* ── Stamina Sheet (substitui Alert.alert da quota) ── */}
+      <StaminaSheet
+        visible={staminaSheetOpen}
+        used={remainingQuota?.limit ?? 15}
+        dailyLimit={remainingQuota?.limit ?? 15}
+        cost={20}
+        accent={visual.accent}
+        buying={buyingStamina}
+        onBuy={handleBuyStamina}
+        onClose={() => setStaminaSheetOpen(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -799,11 +830,15 @@ function EmptyState({
   visual,
   silhouette,
   displayName,
+  iceBreakers,
+  onPickIceBreaker,
 }: {
   persona: AiPersona | null;
   visual: { bg: string; accent: string };
   silhouette: SilhouetteGender;
   displayName: string;
+  iceBreakers: string[];
+  onPickIceBreaker: (text: string) => void;
 }) {
   return (
     <View style={styles.empty}>
@@ -831,7 +866,15 @@ function EmptyState({
           ))}
         </View>
       )}
-      <Text style={styles.emptyCta}>Quebre o gelo 👇</Text>
+
+      {/* Ice breakers clicáveis — quebra a paralisia inicial (frente B) */}
+      {iceBreakers.length > 0 && (
+        <IceBreakersPanel
+          options={iceBreakers}
+          accent={visual.accent}
+          onPick={onPickIceBreaker}
+        />
+      )}
     </View>
   );
 }
@@ -873,19 +916,19 @@ const styles = StyleSheet.create({
   // ── Lounge background ──────────────────────────────────────────────────────
   bgGlow: {
     position: "absolute",
-    width: 320,
-    height: 320,
-    borderRadius: 160,
-    opacity: 0.05,
+    width: 360,
+    height: 360,
+    borderRadius: 180,
+    opacity: 0.12,
   },
   bgGlowBottom: {
     position: "absolute",
     bottom: 80,
     right: -80,
-    width: 260,
-    height: 260,
-    borderRadius: 130,
-    opacity: 0.04,
+    width: 300,
+    height: 300,
+    borderRadius: 150,
+    opacity: 0.10,
   },
 
   // ── Header ────────────────────────────────────────────────────────────────
@@ -941,18 +984,39 @@ const styles = StyleSheet.create({
   },
 
   avatarGlowRing: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
+    width: 62,
+    height: 62,
+    borderRadius: 31,
     borderWidth: 2,
     padding: 2,
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.7,
-    shadowRadius: 8,
+    shadowRadius: 10,
     elevation: SIZES.elevation.md,
     alignItems: "center",
     justifyContent: "center",
-    overflow: "hidden",
+    position: "relative",
+  },
+  onlineDotOuter: {
+    position: "absolute",
+    bottom: -2,
+    right: -2,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: COLORS.background,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  onlineDotInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#22C55E",
+    shadowColor: "#22C55E",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 1,
+    shadowRadius: 4,
   },
 
   headerInfo: { flex: 1 },
@@ -1149,23 +1213,23 @@ const styles = StyleSheet.create({
     paddingBottom: Platform.OS === "ios" ? SIZES.padding.md : SIZES.padding.sm,
     gap: SIZES.gap.xs,
   },
-  staminaRow: { gap: 4 },
-  staminaLabel: {
-    fontSize: SIZES.font.xs,
-    color: COLORS.textDisabled,
+  // Pill compacto que substitui a barra inteira (frente A — polish)
+  staminaPill: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: SIZES.radius.full,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginBottom: 8,
   },
-  staminaCount: {
-    fontWeight: TYPOGRAPHY.weight.semiBold,
-  },
-  staminaBar: {
-    height: 2,
-    backgroundColor: COLORS.border,
-    borderRadius: 1,
-    overflow: "hidden",
-  },
-  staminaFill: {
-    height: 2,
-    borderRadius: 1,
+  staminaPillIcon: { fontSize: 10 },
+  staminaPillText: {
+    fontSize: 11,
+    fontWeight: TYPOGRAPHY.weight.extraBold,
+    letterSpacing: 0.3,
   },
 
   inputRow: {

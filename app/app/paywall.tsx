@@ -39,6 +39,7 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
+  Pressable,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useAuth } from "../lib/AuthProvider";
@@ -270,6 +271,17 @@ export default function Paywall() {
               </Text>
             </View>
           )}
+
+          {/* Faltou coins? A loja resolve na hora (sem assinar nada) */}
+          {reasonKey === "insufficient_coins" && (
+            <Pressable
+              style={styles.buyCoinsBtn}
+              onPress={() => router.push("/coins" as any)}
+            >
+              <Text style={styles.buyCoinsIcon}>🪙</Text>
+              <Text style={styles.buyCoinsText}>Comprar coins avulsas</Text>
+            </Pressable>
+          )}
         </View>
 
         {/* ── switcher Super / Max ── */}
@@ -474,6 +486,17 @@ const styles = StyleSheet.create({
   coinsRowLabel: { fontSize: 11, color: COLORS.textSecondary, textTransform: "uppercase", letterSpacing: 1 },
   coinsRowValue: { fontSize: 13, color: COLORS.text, fontWeight: "700" },
   coinsRowSep:   { fontSize: 12, color: COLORS.textDisabled, marginHorizontal: 4 },
+  buyCoinsBtn: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+    marginTop: 14,
+    backgroundColor: "rgba(252,211,77,0.1)",
+    borderWidth: 1, borderColor: "rgba(252,211,77,0.45)",
+    borderRadius: SIZES.radius.full,
+    paddingVertical: 11, paddingHorizontal: 22,
+    alignSelf: "center",
+  },
+  buyCoinsIcon: { fontSize: 15 },
+  buyCoinsText: { fontSize: 14, fontWeight: "800", color: "#FCD34D" },
 
   /* switcher */
   switcher: {

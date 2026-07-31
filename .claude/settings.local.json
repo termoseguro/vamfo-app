@@ -1,7 +1,14 @@
 {
   "permissions": {
     "allow": [
-      "Bash(npm --version)"
+      "Bash(npm --version)",
+      "Bash(grep -l \"reveal\\\\|boost.*radar\\\\|hot.*zone\" \"c:\\\\Users\\\\Rafa\\\\vamfo\\\\supabase\\\\migrations\"/*.sql)",
+      "Bash(npx tsc *)",
+      "Bash(supabase --version)",
+      "Bash(supabase projects *)",
+      "Bash(supabase db *)",
+      "Bash(supabase migration *)",
+      "WebSearch"
     ]
   }
 }

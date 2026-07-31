@@ -2,6 +2,21 @@ import { Slot, useRouter, useSegments } from "expo-router";
 import { useEffect } from "react";
 import { Platform } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { useFonts } from "expo-font";
+import {
+  Fraunces_600SemiBold,
+  Fraunces_700Bold,
+  Fraunces_900Black,
+  Fraunces_600SemiBold_Italic,
+} from "@expo-google-fonts/fraunces";
+import {
+  Inter_400Regular,
+  Inter_500Medium,
+  Inter_600SemiBold,
+  Inter_700Bold,
+  Inter_800ExtraBold,
+} from "@expo-google-fonts/inter";
 import { AuthProvider, useAuth } from "../lib/AuthProvider";
 import {
   registerForPushNotificationsAsync,
@@ -145,10 +160,14 @@ function RootNavigator() {
     const inVerification = segments[0] === "verification";
     const inResetPass    = segments[0] === "reset-password";
     const inSimulator    = segments[0] === "simulator";
+    // Termos/Privacidade precisam abrir ANTES do cadastro (consentimento)
+    const inLegal        = segments[0] === "legal";
+    // Share My Date: o amigo abre /d/<token> SEM ter conta (migration 063)
+    const inDateShare    = segments[0] === "d";
 
     if (!session) {
       // Não logado → login
-      if (!inAuthGroup && !inResetPass) {
+      if (!inAuthGroup && !inResetPass && !inLegal && !inDateShare) {
         router.replace("/(auth)/login");
       }
     } else if (!profile) {
@@ -187,11 +206,29 @@ function RootNavigator() {
 }
 
 export default function RootLayout() {
+  // Fontes de marca: Fraunces (display/serifa) + Inter (UI).
+  // Splash nativo permanece visível enquanto retornamos null.
+  const [fontsLoaded] = useFonts({
+    Fraunces_600SemiBold,
+    Fraunces_700Bold,
+    Fraunces_900Black,
+    Fraunces_600SemiBold_Italic,
+    Inter_400Regular,
+    Inter_500Medium,
+    Inter_600SemiBold,
+    Inter_700Bold,
+    Inter_800ExtraBold,
+  });
+
+  if (!fontsLoaded) return null;
+
   return (
-    <SafeAreaProvider>
-      <AuthProvider>
-        <RootNavigator />
-      </AuthProvider>
-    </SafeAreaProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <AuthProvider>
+          <RootNavigator />
+        </AuthProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }

@@ -19,6 +19,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { Tabs } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../lib/AuthProvider";
 import { supabase } from "../../lib/supabase";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
@@ -49,14 +50,11 @@ function ResenhIATabButton({ onPress, accessibilityState }: any) {
           },
         ]}
       >
-        <Text
-          style={[
-            styles.resenhiaIcon,
-            { color: focused ? COLORS.primaryLight : COLORS.textDisabled },
-          ]}
-        >
-          ✦
-        </Text>
+        <Ionicons
+          name={focused ? "sparkles" : "sparkles-outline"}
+          size={20}
+          color={focused ? COLORS.primaryLight : COLORS.textDisabled}
+        />
         <Text
           style={[
             styles.resenhiaLabel,
@@ -174,8 +172,8 @@ export default function TabsLayout() {
           name="index"
           options={{
             title: "A Pista",
-            tabBarIcon: ({ color }) => (
-              <Text style={{ fontSize: 16, color }}>◈</Text>
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "flame" : "flame-outline"} size={22} color={color} />
             ),
           }}
         />
@@ -194,8 +192,8 @@ export default function TabsLayout() {
           name="radar"
           options={{
             title: "Radar",
-            tabBarIcon: ({ color }) => (
-              <Text style={{ fontSize: 16, color }}>⌖</Text>
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "locate" : "locate-outline"} size={22} color={color} />
             ),
           }}
         />
@@ -205,8 +203,8 @@ export default function TabsLayout() {
           name="jornada"
           options={{
             title: "Jornada",
-            tabBarIcon: ({ color }) => (
-              <Text style={{ fontSize: 16, color }}>⚡</Text>
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "trophy" : "trophy-outline"} size={22} color={color} />
             ),
           }}
         />
@@ -216,8 +214,8 @@ export default function TabsLayout() {
           name="matches"
           options={{
             title: "Matches",
-            tabBarIcon: ({ color }) => (
-              <Text style={{ fontSize: 16, color }}>◷</Text>
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "chatbubbles" : "chatbubbles-outline"} size={22} color={color} />
             ),
             tabBarBadge: unread > 0 ? (unread > 99 ? "99+" : unread) : undefined,
           }}
@@ -228,8 +226,8 @@ export default function TabsLayout() {
           name="profile"
           options={{
             title: "Perfil",
-            tabBarIcon: ({ color }) => (
-              <Text style={{ fontSize: 16, color }}>⊙</Text>
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "person" : "person-outline"} size={22} color={color} />
             ),
           }}
         />

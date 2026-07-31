@@ -10,7 +10,7 @@
  *   'sent' → instrução de verificação de email
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -24,10 +24,14 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import * as Linking from "expo-linking";
+import * as WebBrowser from "expo-web-browser";
 import { useAuth } from "../../lib/AuthProvider";
+import { supabase } from "../../lib/supabase";
 import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
 
-type View = "form" | "sent";
+WebBrowser.maybeCompleteAuthSession();
+
+type ViewMode = "form" | "sent";
 
 // ── Tradução de erros do Supabase ─────────────────────────────
 function mapError(msg: string): string {
@@ -61,10 +65,10 @@ function ErrorBox({ message }: { message: string }) {
 
 // ─────────────────────────────────────────────────────────────
 export default function SignUp() {
-  const { signUp } = useAuth();
+  const { signUp, resendConfirmation } = useAuth();
   const router     = useRouter();
 
-  const [view,            setView]            = useState<View>("form");
+  const [view,            setView]            = useState<ViewMode>("form");
   const [email,           setEmail]           = useState("");
   const [password,        setPassword]        = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -72,6 +76,16 @@ export default function SignUp() {
   const [showConfirm,     setShowConfirm]     = useState(false);
   const [loading,         setLoading]         = useState(false);
   const [error,           setError]           = useState("");
+
+  // Reenvio do email de confirmação (view "sent") com cooldown de 60s
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [resending,      setResending]      = useState(false);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
 
   function clearError() { if (error) setError(""); }
 
@@ -113,6 +127,7 @@ export default function SignUp() {
       if (err) {
         setError(mapError(err));
       } else {
+        setResendCooldown(60);
         setView("sent");
       }
     } catch {
@@ -120,6 +135,33 @@ export default function SignUp() {
     } finally {
       setLoading(false);
     }
+  }
+
+  // ── Reenviar confirmação (view "sent") ──────────────────────
+  async function handleResend() {
+    if (resendCooldown > 0 || resending) return;
+    setResending(true);
+    try {
+      await resendConfirmation(email.trim(), getRedirectUrl());
+      setResendCooldown(60);
+    } catch {
+      // falha silenciosa — não expor detalhes
+    } finally {
+      setResending(false);
+    }
+  }
+
+  // ── OAuth (cadastro em 2 toques) ────────────────────────────
+  // No Supabase, signInWithOAuth cria a conta automaticamente se
+  // ela não existir — mesmo fluxo serve para cadastro e login.
+  async function handleSocialSignup(provider: "google" | "apple") {
+    setError("");
+    const { data, error: err } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: getRedirectUrl() },
+    });
+    if (err) { setError(mapError(err.message)); return; }
+    if (data.url) await WebBrowser.openAuthSessionAsync(data.url, "vamfo://");
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -144,6 +186,23 @@ export default function SignUp() {
               Após confirmar, você será levado automaticamente para completar seu perfil.{"\n\n"}
               Não encontrou o email? Verifique a pasta de spam.
             </Text>
+
+            {/* Reenviar — sem beco sem saída se o email não chegar */}
+            <TouchableOpacity
+              style={s.resendBtn}
+              onPress={handleResend}
+              disabled={resendCooldown > 0 || resending}
+            >
+              {resending ? (
+                <ActivityIndicator color={COLORS.primary} size="small" />
+              ) : (
+                <Text style={[s.resendText, resendCooldown > 0 && s.resendTextDim]}>
+                  {resendCooldown > 0
+                    ? `Reenviar email (${resendCooldown}s)`
+                    : "Reenviar email de confirmação"}
+                </Text>
+              )}
+            </TouchableOpacity>
 
             <TouchableOpacity
               style={s.btn}
@@ -254,7 +313,42 @@ export default function SignUp() {
                 : <Text style={s.btnText}>Criar conta</Text>
               }
             </TouchableOpacity>
+
+            {/* Consentimento — LGPD Art. 8º + exigência das lojas */}
+            <Text style={s.consent}>
+              Ao criar sua conta, você declara ter 18 anos ou mais e concorda com os{" "}
+              <Text style={s.consentLink} onPress={() => router.push("/legal/termos" as any)}>
+                Termos de Uso
+              </Text>{" "}
+              e a{" "}
+              <Text style={s.consentLink} onPress={() => router.push("/legal/privacidade" as any)}>
+                Política de Privacidade
+              </Text>
+              , incluindo o tratamento de dados sensíveis necessário para as conexões.
+            </Text>
           </View>
+
+          {/* Divisor */}
+          <View style={s.divider}>
+            <View style={s.dividerLine} />
+            <Text style={s.dividerText}>ou</Text>
+            <View style={s.dividerLine} />
+          </View>
+
+          {/* Social — cadastro em 2 toques */}
+          <TouchableOpacity
+            style={s.socialBtn}
+            onPress={() => handleSocialSignup("google")}
+          >
+            <Text style={s.socialText}>Continuar com Google</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[s.socialBtn, s.appleBtn]}
+            onPress={() => handleSocialSignup("apple")}
+          >
+            <Text style={[s.socialText, s.appleText]}>Continuar com Apple</Text>
+          </TouchableOpacity>
 
           {/* Login */}
           <View style={s.footer}>
@@ -369,6 +463,71 @@ const s = StyleSheet.create({
     fontSize: SIZES.font.lg,
     fontWeight: TYPOGRAPHY.weight.semiBold,
     letterSpacing: 0.2,
+  },
+
+  consent: {
+    fontSize: 12,
+    color: COLORS.textDisabled,
+    lineHeight: 18,
+    textAlign: "center",
+    marginTop: 4,
+  },
+  consentLink: {
+    color: COLORS.primary,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+    textDecorationLine: "underline",
+  },
+
+  divider: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginVertical: SIZES.padding.lg,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: COLORS.border,
+  },
+  dividerText: {
+    marginHorizontal: SIZES.padding.sm,
+    color: COLORS.textDisabled,
+    fontSize: SIZES.font.sm,
+  },
+
+  socialBtn: {
+    height: SIZES.component.button,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: SIZES.radius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: SIZES.gap.md,
+  },
+  socialText: {
+    fontSize: SIZES.font.md,
+    color: COLORS.text,
+    fontWeight: TYPOGRAPHY.weight.medium,
+  },
+  appleBtn: {
+    backgroundColor: "#000",
+    borderColor: "#000",
+  },
+  appleText: { color: "#FFF" },
+
+  resendBtn: {
+    alignItems: "center",
+    paddingVertical: 12,
+    marginBottom: SIZES.gap.md,
+  },
+  resendText: {
+    color: COLORS.primary,
+    fontSize: SIZES.font.sm,
+    fontWeight: TYPOGRAPHY.weight.semiBold,
+    textDecorationLine: "underline",
+  },
+  resendTextDim: {
+    color: COLORS.textDisabled,
+    textDecorationLine: "none",
   },
 
   footer: {

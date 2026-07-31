@@ -30,9 +30,11 @@ import {
   Dimensions,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import RAnimated, { FadeInDown } from "react-native-reanimated";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthProvider";
-import { COLORS, SIZES, TYPOGRAPHY } from "../../lib/theme";
+import { COLORS, SIZES, TYPOGRAPHY, FONTS } from "../../lib/theme";
 import { PERSONA_VISUAL, DEFAULT_PERSONA_VISUAL } from "../../lib/personaVisuals";
 import SilhouetteAvatar, {
   type SilhouetteGender,
@@ -142,7 +144,7 @@ export default function ResenhIATabScreen() {
           </Text>
         </View>
 
-        {/* ── Persona cards ── */}
+        {/* ── Persona cards (entrada em cascata) ── */}
         {loading ? (
           <ActivityIndicator
             size="large"
@@ -151,16 +153,30 @@ export default function ResenhIATabScreen() {
           />
         ) : (
           <View style={styles.cardList}>
-            {personas.map((p) => (
-              <PersonaCard
+            {personas.map((p, i) => (
+              <RAnimated.View
                 key={p.user_id}
-                persona={p}
-                visual={PERSONA_VISUAL[p.slug] ?? DEFAULT_VISUAL}
-                silhouetteGender={silhouetteGender}
-                onPress={() => handleOpen(p)}
-              />
+                entering={FadeInDown.duration(280).delay(i * 70)}
+              >
+                <PersonaCard
+                  persona={p}
+                  visual={PERSONA_VISUAL[p.slug] ?? DEFAULT_VISUAL}
+                  silhouetteGender={silhouetteGender}
+                  onPress={() => handleOpen(p)}
+                />
+              </RAnimated.View>
             ))}
           </View>
+        )}
+
+        {/* ── Missões de IA (migration 059) ── */}
+        {!loading && (
+          <RAnimated.View entering={FadeInDown.duration(280).delay(260)} style={styles.questStrip}>
+            <Ionicons name="flag" size={14} color={COLORS.primaryLight} />
+            <Text style={styles.questStripText}>
+              Missão do dia: <Text style={styles.questStripBold}>5 mensagens</Text> = XP na Jornada
+            </Text>
+          </RAnimated.View>
         )}
 
         {/* ── Footer note ── */}
@@ -183,7 +199,8 @@ function PersonaCard({
   onPress,
 }: {
   persona: AiPersona;
-  visual: typeof DEFAULT_VISUAL;
+  // Tipos largos: PERSONA_VISUAL usa "as const" e estreitaria p/ literais
+  visual: { bg: string; accent: string };
   silhouetteGender: SilhouetteGender;
   onPress: () => void;
 }) {
@@ -221,7 +238,7 @@ function PersonaCard({
         ]}
       >
         {locked && (
-          <Text style={[styles.planLockIcon, { color: tierBadge.color }]}>🔒 </Text>
+          <Ionicons name="lock-closed" size={10} color={tierBadge.color} style={{ marginRight: 3 }} />
         )}
         <Text style={[styles.planText, { color: tierBadge.color }]}>
           {tierBadge.label}
@@ -271,15 +288,12 @@ function PersonaCard({
       </View>
 
       {/* Chevron */}
-      <Text
-        style={[
-          styles.chevron,
-          { color: visual.accent },
-          locked && { opacity: 0.4, fontSize: 22 },
-        ]}
-      >
-        ›
-      </Text>
+      <Ionicons
+        name="chevron-forward"
+        size={20}
+        color={visual.accent}
+        style={locked ? { opacity: 0.4 } : undefined}
+      />
     </TouchableOpacity>
   );
 }
@@ -308,14 +322,14 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   wordmarkBase: {
-    fontSize: SIZES.font.xxl,
-    fontWeight: TYPOGRAPHY.weight.extraBold,
+    fontSize: 28,
+    fontFamily: FONTS.displayBold,
     color: COLORS.text,
     letterSpacing: TYPOGRAPHY.letterSpacing.tight,
   },
   wordmarkIA: {
-    fontSize: SIZES.font.xxl,
-    fontWeight: TYPOGRAPHY.weight.extraBold,
+    fontSize: 28,
+    fontFamily: FONTS.displayItalic,
     color: COLORS.primaryLight,
     letterSpacing: TYPOGRAPHY.letterSpacing.wide,
   },
@@ -469,6 +483,28 @@ const styles = StyleSheet.create({
   },
 
   // Footer
+  questStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    marginTop: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    backgroundColor: COLORS.primarySurface,
+    borderWidth: 1,
+    borderColor: COLORS.primaryGlow,
+    borderRadius: SIZES.radius.full,
+    alignSelf: "center",
+  },
+  questStripText: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+  },
+  questStripBold: {
+    color: COLORS.primaryLight,
+    fontWeight: TYPOGRAPHY.weight.bold,
+  },
   footerNote: {
     fontSize: SIZES.font.xs,
     color: COLORS.textDisabled,

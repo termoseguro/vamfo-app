@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { Platform } from "react-native";
 import { Session, User } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 
@@ -29,12 +30,19 @@ export type UserProfile = {
   prompt1_answer: string | null;
   prompt2_question: string | null;
   prompt2_answer: string | null;
+  prompt3_question: string | null;
+  prompt3_answer: string | null;
+  music_track: string | null;
+  music_artist: string | null;
+  music_artwork_url: string | null;
+  music_preview_url: string | null;
   profile_completion: number;
   is_admin: boolean;
   orientation: string[];
   show_gender: boolean;
   neighborhood: string | null;
   has_completed_tutorial: boolean;
+  last_seen_at: string | null;
 };
 
 type AuthState = {
@@ -63,15 +71,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // intermediário inválido (session=ok, profile=null) que causava
   // redirect falso pro onboarding.
   //
-  // Retorna undefined em caso de erro (sinal para não tocar no state).
+  // Retorna undefined em caso de erro/timeout (sinal para não tocar no state).
+  // Timeout de 8s: tolerante a redes lentas, cold start do Supabase e
+  // reload do PostgREST após NOTIFY de migrations recentes.
   async function loadProfileData(userId: string): Promise<UserProfile | null | undefined> {
-    const { data, error } = await supabase
+    const query = supabase
       .from("users")
       .select("*")
       .eq("id", userId)
       .maybeSingle();
+    const timeout = new Promise<{ data: null; error: { message: string } }>((resolve) =>
+      setTimeout(() => resolve({ data: null, error: { message: "profile_fetch_timeout_8s" } }), 8000)
+    );
+    const { data, error } = await Promise.race([query, timeout]);
     if (error) {
-      console.error("fetchProfile error:", error.message);
+      // warn em vez de error — é fallback gracioso, não fatal.
+      console.warn("[AuthProvider] profile fetch fallback:", error.message);
       return undefined; // erro → não tocar no state
     }
     return data ?? null; // null = user sem perfil (novo)
@@ -153,14 +168,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
 
     // ── 3. Emergency timeout ────────────────────────────────────
-    // Se getSession() trava (navigator.locks, rede, SDK bug),
-    // força loading=false após 5s. Nunca mais loading infinito.
+    // Se getSession() trava (rede, SDK bug), força loading=false
+    // após 10s. Alinhado com o loadProfileData timeout (8s) + folga.
+    // Combinado com o lock no-op no web (supabase.ts), esse fallback
+    // raramente dispara — mas garante UX nunca presa.
     const safety = setTimeout(() => {
       if (mounted) {
         console.warn("[AuthProvider] emergency timeout — forcing loading=false");
         setLoading(false);
       }
-    }, 5000);
+    }, 10000);
 
     return () => {
       mounted = false;
@@ -168,6 +185,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       subscription.unsubscribe();
     };
   }, []);
+
+  // ── Web: recuperação pós-hibernação da aba ──────────────────
+  // Timers do browser são estrangulados em aba inativa → o auto
+  // refresh do token não roda e ele expira. Ao voltar, forçamos
+  // um getSession() (que renova se preciso) para a primeira ação
+  // do usuário não morrer num 401. Com o fetch-timeout do client,
+  // mesmo uma conexão morta se resolve em segundos.
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        supabase.auth.getSession().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  // ── Presence heartbeat ──────────────────────────────────────
+  // A cada 60s (e imediatamente no mount), bate na RPC touch_last_seen
+  // pra marcar o usuário como "online". Falha silenciosamente se a
+  // migration 050 ainda não foi aplicada — assim não quebra o boot.
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId) return;
+
+    let cancelled = false;
+    async function ping() {
+      try {
+        await supabase.rpc("touch_last_seen");
+      } catch {
+        // migration 050 não aplicada — ignora
+      }
+    }
+
+    ping();
+    const id = setInterval(() => {
+      if (!cancelled) ping();
+    }, 60_000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [session?.user?.id]);
 
   const signUp = async (email: string, password: string, redirectTo?: string) => {
     const { error } = await supabase.auth.signUp({

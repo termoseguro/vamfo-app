@@ -35,6 +35,7 @@ import {
   Text,
   TouchableOpacity,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { Link, usePathname, useRouter } from "expo-router";
 import { useAuth } from "../lib/AuthProvider";
@@ -42,9 +43,26 @@ import { useProfileStats } from "../lib/useProfileStats";
 import { supabase } from "../lib/supabase";
 import { COLORS, SIZES, TYPOGRAPHY } from "../lib/theme";
 
-// ─── Constantes ───────────────────────────────────────────────
+// ─── Constantes / Breakpoints ─────────────────────────────────
 const TOPBAR_H  = 60;
-const SIDEBAR_W = 320;
+
+// Breakpoints alinhados com Tailwind/Material:
+//   < 1024 → "tablet" — sem sidebar, topbar compacto
+//   1024–1279 → "laptop" — sidebar 260
+//   ≥ 1280 → "desktop" — sidebar 320 (clássico)
+const BP_LAPTOP   = 1024;
+const BP_DESKTOP  = 1280;
+const SIDEBAR_W_SMALL = 260;
+const SIDEBAR_W_LARGE = 320;
+
+function getSidebarWidth(width: number): number {
+  if (width >= BP_DESKTOP) return SIDEBAR_W_LARGE;
+  return SIDEBAR_W_SMALL;
+}
+
+function shouldShowSidebar(width: number): boolean {
+  return width >= BP_LAPTOP;
+}
 
 // ─── Tipos ────────────────────────────────────────────────────
 type SidebarMatch = {
@@ -58,12 +76,20 @@ type SidebarMatch = {
 };
 
 // ─── Navegação (tab paths) ────────────────────────────────────
-const NAV_ITEMS = [
+// Em telas sem sidebar (< 1024px), Matches entra no topbar.
+// Em telas com sidebar, fica só na sidebar (evita redundância).
+const NAV_ITEMS_BASE = [
   { label: "◈  A Pista",  path: "/"         },
   { label: "⌖  Radar",    path: "/radar"    },
   { label: "✦  ResenhIA", path: "/resenhia" },
   { label: "⚡  Jornada",  path: "/jornada"  },
 ];
+
+const NAV_ITEM_MATCHES = { label: "◷  Matches", path: "/matches" };
+
+function getNavItems(showSidebar: boolean) {
+  return showSidebar ? NAV_ITEMS_BASE : [...NAV_ITEMS_BASE, NAV_ITEM_MATCHES];
+}
 
 // ─── Helper: CSS-only (web) ───────────────────────────────────
 // Aplica estilos CSS puras apenas no web — evita erro de tipo no StyleSheet.
@@ -91,12 +117,19 @@ function timeAgo(dateStr: string): string {
 function WebTopbar({
   avatarUrl,
   onAvatarPress,
+  compact,
+  showSidebar,
 }: {
   avatarUrl: string | null;
   onAvatarPress: () => void;
+  /** Esconde labels textuais dos chips em telas < 1280px */
+  compact: boolean;
+  /** Se sidebar tá visível — controla se Matches entra no topbar */
+  showSidebar: boolean;
 }) {
   const pathname   = usePathname();
   const { stats }  = useProfileStats();
+  const navItems   = getNavItems(showSidebar);
 
   const opacity = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -124,7 +157,7 @@ function WebTopbar({
       {/* ── Links de navegação ─────────────────────────────── */}
       {/* Usa <Link> do expo-router: a forma mais confiável de trocar tabs  */}
       <View style={styles.navRow}>
-        {NAV_ITEMS.map((n) => {
+        {navItems.map((n) => {
           const active =
             pathname === n.path ||
             (n.path === "/" && (pathname === "/" || pathname === ""));
@@ -133,6 +166,9 @@ function WebTopbar({
               <TouchableOpacity
                 style={StyleSheet.flatten([styles.navLink, active && styles.navLinkActive])}
                 activeOpacity={0.72}
+                accessibilityRole="link"
+                accessibilityLabel={`Ir para ${n.label.replace(/^[^a-zA-ZÀ-ÿ]+/, "").trim()}`}
+                accessibilityState={{ selected: active }}
               >
                 <Text
                   style={[
@@ -152,23 +188,35 @@ function WebTopbar({
       {/* ── Stats gamer UI + avatar ─────────────────────────── */}
       <View style={[styles.topbarSection, styles.topbarRight]}>
         {/* ⭐ Aura */}
-        <View style={styles.chip}>
+        <View
+          style={styles.chip}
+          accessibilityRole="text"
+          accessibilityLabel={`Aura: ${Number(stats.aura).toFixed(1)}`}
+        >
           <Text style={styles.chipEmoji}>⭐</Text>
           <Text style={styles.chipVal}>{Number(stats.aura).toFixed(1)}</Text>
-          <Text style={styles.chipLbl}>aura</Text>
+          {!compact && <Text style={styles.chipLbl}>aura</Text>}
         </View>
 
         {/* 🔥 Hype */}
-        <View style={styles.chip}>
+        <View
+          style={styles.chip}
+          accessibilityRole="text"
+          accessibilityLabel={`Hype: ${stats.hype}`}
+        >
           <Text style={styles.chipEmoji}>🔥</Text>
           <Text style={styles.chipVal}>
             {stats.hype.toLocaleString("pt-BR")}
           </Text>
-          <Text style={styles.chipLbl}>hype</Text>
+          {!compact && <Text style={styles.chipLbl}>hype</Text>}
         </View>
 
         {/* 🪙 Moedas */}
-        <View style={[styles.chip, styles.chipGold]}>
+        <View
+          style={[styles.chip, styles.chipGold]}
+          accessibilityRole="text"
+          accessibilityLabel={`${stats.coins} Vamfo Coins`}
+        >
           <Text style={styles.chipEmoji}>🪙</Text>
           <Text style={[styles.chipVal, styles.chipValGold]}>
             {stats.coins.toLocaleString("pt-BR")}
@@ -180,6 +228,8 @@ function WebTopbar({
           onPress={onAvatarPress}
           style={styles.avatarBtn}
           activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir meu perfil"
         >
           {avatarUrl ? (
             <Image source={{ uri: avatarUrl }} style={styles.avatarImg} />
@@ -197,13 +247,19 @@ function WebTopbar({
 // ════════════════════════════════════════════════════════════════
 //  SIDEBAR DIREITA — matches e conversas
 // ════════════════════════════════════════════════════════════════
-function WebSidebar({ totalUnread }: { totalUnread: number }) {
+function WebSidebar({
+  totalUnread,
+  width,
+}: {
+  totalUnread: number;
+  width: number;
+}) {
   const { user }    = useAuth();
   const router      = useRouter();
   const [matches, setMatches] = useState<SidebarMatch[]>([]);
 
   // ── Slide-in da direita ao montar ──────────────────────────
-  const slideX = useRef(new Animated.Value(SIDEBAR_W)).current;
+  const slideX = useRef(new Animated.Value(width)).current;
   useEffect(() => {
     Animated.spring(slideX, {
       toValue:  0,
@@ -314,9 +370,10 @@ function WebSidebar({ totalUnread }: { totalUnread: number }) {
     <Animated.View
       style={[
         styles.sidebar,
-        { transform: [{ translateX: slideX }] },
+        { width, transform: [{ translateX: slideX }] },
         webCSS({ boxShadow: "-4px 0 40px rgba(194,105,122,0.07)" }),
       ]}
+      accessibilityLabel="Sidebar de matches e conversas"
     >
       {/* ── Cabeçalho ──────────────────────────────────────── */}
       <View style={styles.sidebarHead}>
@@ -465,7 +522,13 @@ export default function WebDesktopShell({
 }) {
   const { user }  = useAuth();
   const router    = useRouter();
+  const { width } = useWindowDimensions();
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+
+  // Breakpoint-driven layout
+  const sidebarWidth = getSidebarWidth(width);
+  const showSidebar  = shouldShowSidebar(width);
+  const compactTopbar = width < BP_DESKTOP;
 
   // Foto do próprio usuário para o topbar
   useEffect(() => {
@@ -492,9 +555,11 @@ export default function WebDesktopShell({
       <WebTopbar
         avatarUrl={avatarUrl}
         onAvatarPress={() => router.navigate("/profile" as any)}
+        compact={compactTopbar}
+        showSidebar={showSidebar}
       />
 
-      {/* 2 ── Corpo: centro + sidebar */}
+      {/* 2 ── Corpo: centro + sidebar adaptativa */}
       <View style={styles.body}>
 
         {/* CENTRO: conteúdo das abas. flex:1 sem overflow/alignItems
@@ -503,8 +568,12 @@ export default function WebDesktopShell({
           {children}
         </View>
 
-        {/* SIDEBAR DIREITA: Matches & Conversas */}
-        <WebSidebar totalUnread={unread} />
+        {/* SIDEBAR: só renderiza em laptops/desktops (≥ 1024px).
+            Em tablet < 1024px, a sidebar some — matches/chats viram
+            atalho no avatar (botão de perfil) + tab "Matches" no topbar. */}
+        {showSidebar && (
+          <WebSidebar totalUnread={unread} width={sidebarWidth} />
+        )}
 
       </View>
     </View>
@@ -649,9 +718,9 @@ const styles = StyleSheet.create({
   },
 
   // ── Sidebar ────────────────────────────────────────────────
+  // width vem inline via props (260 ou 320 conforme breakpoint).
+  // flex: 0 0 <w>px via flexShrink/flexGrow — altura vem do flex pai.
   sidebar: {
-    width: SIDEBAR_W,
-    // flex: 0 0 320px via flexShrink/flexGrow — a altura vem do flex pai
     flexShrink: 0,
     flexGrow: 0,
     backgroundColor: COLORS.surface,
