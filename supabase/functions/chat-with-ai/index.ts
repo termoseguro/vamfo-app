@@ -97,6 +97,10 @@ const CONFIG = {
   geminiEndpoint: "https://generativelanguage.googleapis.com/v1beta/models",
   maxHistoryMessages: 20,
   maxTokens: 300,
+  // Anti-repetição. Sem isso o modelo copia a própria abertura da
+  // mensagem anterior (e os exemplos do prompt) indefinidamente.
+  frequencyPenalty: 0.6,
+  presencePenalty: 0.4,
   // 0.85 dava respostas desconexas ("e aí bora?" → "história bonita pra
   // contar pros netos"). 0.7 mantém personalidade e recupera coerência.
   temperature: 0.7,
@@ -257,13 +261,31 @@ Deno.serve(async (req: Request) => {
       ...historyResult.messages,
     ];
 
-    // ── 6. Chama OpenRouter com fallback-chain ──────────────
-    const generated = await generateReply(messages);
-    if (!generated.ok) {
-      return jsonError(generated.error, 502);
-    }
+    // ── 5b. Linha vermelha: resolvida sem IA ────────────────
+    // Desrespeito tem resposta certa, curta e conhecida. Resolver no
+    // servidor garante o corte mesmo quando o modelo se recusa a
+    // processar a mensagem ofensiva (era o caso: a IA simplesmente
+    // não respondia justo quando precisava se impor).
+    let assistantContent: string;
 
-    const assistantContent = generated.content;
+    if (hitsRedLine(message)) {
+      assistantContent = pickCutResponse(
+        templateResult.slug,
+        messages.filter((m) => m.role === "assistant").slice(-3).map((m) => m.content),
+      );
+      log("info", "red_line_cut", { slug: templateResult.slug });
+    } else {
+      // ── 6. Geração normal com fallback-chain ──────────────
+      const generated = await generateReply(messages);
+      if (generated.ok) {
+        assistantContent = generated.content;
+      } else {
+        // Todos os modelos falharam (cota, bloqueio, CoT). O usuário
+        // não pode receber mensagem de erro no meio de um flerte.
+        log("warn", "generation_fallback", { error: generated.error });
+        assistantContent = pickFallback(templateResult.slug);
+      }
+    }
 
     // ── 7. Salva resposta (best-effort) ─────────────────────
     const saved = await saveAssistantMessage(
@@ -390,10 +412,12 @@ function mapRpcError(rpc: RpcResult | null): Response {
 async function loadPromptTemplate(
   client: SupabaseClient,
   personaId: string
-): Promise<{ ok: true; template: string } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; template: string; slug: string } | { ok: false; error: string }
+> {
   const { data, error } = await client
     .from("ai_personas")
-    .select("system_prompt")
+    .select("system_prompt, slug")
     .eq("user_id", personaId)
     .single();
 
@@ -401,7 +425,78 @@ async function loadPromptTemplate(
     log("error", "persona_load_failed", { message: error?.message });
     return { ok: false, error: "Erro ao carregar persona" };
   }
-  return { ok: true, template: data.system_prompt };
+  return { ok: true, template: data.system_prompt, slug: data.slug ?? "a01" };
+}
+
+// ═════════════════════════════════════════════════════════════
+//  LINHA VERMELHA DETERMINÍSTICA
+// ═════════════════════════════════════════════════════════════
+//
+// Por que fora do modelo: no teste real, quando o usuário abriu com
+// "e ai cachorra", o Gemini BLOQUEOU a mensagem por segurança e a
+// chain caiu nos modelos fracos — que falharam ou vazaram raciocínio.
+// Ou seja: exatamente no momento em que a persona precisava dar o
+// corte, o app não respondia nada.
+//
+// Desrespeito não precisa de IA. A resposta certa é curta, fixa e
+// conhecida — então resolvemos no servidor: garantido, instantâneo,
+// de graça e imune a recusa de modelo.
+
+const RED_LINE = new RegExp(
+  [
+    // xingamentos / objetificação
+    "cachorra", "cadela", "vagabunda", "vagabundo", "vadia", "piranha",
+    "biscate", "rapariga", "puta\\b", "safada", "safado",
+    "viado", "bicha\\b", "traveco",
+    // comandos sexuais sem contexto
+    "manda\\s+nude", "quero\\s+te\\s+comer", "quero\\s+comer\\s+voc",
+    "quero\\s+te\\s+foder", "vamos\\s+fuder", "vamos\\s+foder",
+    "tira\\s+a\\s+roupa", "senta\\s+(aqui|no\\s+meu)",
+    "quero\\s+te\\s+chupar", "me\\s+chupa", "quero\\s+seu\\s+pau",
+    "quero\\s+seu\\s+cu", "abre\\s+as\\s+pernas",
+  ].join("|"),
+  "i",
+);
+
+// Respostas por persona. Variadas de propósito: repetir sempre a
+// mesma seria o "disco riscado" que acabamos de corrigir.
+const CUT_RESPONSES: Record<string, string[]> = {
+  a01: ["Tchau.", "Tá. Próximo.", "Errou a pessoa.", "Hmm. Não.", "Para por aí."],
+  a02: [
+    "Para. Sou tua parceira, não date. Foco.",
+    "Ei, não é assim que a gente conversa aqui.",
+    "Esse caminho não vai dar em nada. Manda o que tá rolando de verdade.",
+  ],
+  a03: ["Assim não.", "Perdeu a graça.", "Aí você estragou.", "Não é por aí."],
+};
+
+// Falha técnica NÃO pode virar mensagem de erro dentro do chat.
+// "Todos os modelos de IA estão indisponíveis" quebra a ilusão e
+// parece defeito. A persona cobre o tropeço com naturalidade e a
+// conversa continua viva.
+const FALLBACK_RESPONSES: Record<string, string[]> = {
+  a01: ["Hmm. Fala de novo, de outro jeito.", "Perdi essa. Repete."],
+  a02: ["Deu um branco aqui. Repete pra mim?", "Não peguei essa última. Como assim?"],
+  a03: ["Repete essa. Me distraí.", "Fala de novo, agora prestando atenção."],
+};
+
+function pickFallback(slug: string): string {
+  const pool = FALLBACK_RESPONSES[slug] ?? FALLBACK_RESPONSES.a01;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function hitsRedLine(text: string): boolean {
+  return RED_LINE.test(
+    text.normalize("NFD").replace(/[̀-ͯ]/g, "")
+  );
+}
+
+/** Escolhe um corte, evitando repetir o último usado no chat. */
+function pickCutResponse(slug: string, recentAiReplies: string[]): string {
+  const pool = CUT_RESPONSES[slug] ?? CUT_RESPONSES.a01;
+  const unused = pool.filter((c) => !recentAiReplies.includes(c));
+  const options = unused.length ? unused : pool;
+  return options[Math.floor(Math.random() * options.length)];
 }
 
 async function loadHistory(
@@ -410,11 +505,20 @@ async function loadHistory(
 ): Promise<
   { ok: true; messages: ChatMessage[] } | { ok: false; error: string }
 > {
+  // 🔴 BUG CORRIGIDO (31/07): estava `ascending: true` + limit, o que
+  // devolve as N mensagens MAIS ANTIGAS. Depois que o chat passava de
+  // 21 mensagens, a IA parava de ver o que o usuário acabara de dizer
+  // — ficava congelada no início da conversa. Sintomas: respondia
+  // outra coisa, repetia frases e "inventava" falas do usuário (na
+  // verdade eram mensagens antigas, as únicas que ela enxergava).
+  //
+  // Correção: buscar as mais RECENTES (descending) e reinverter para
+  // a ordem cronológica que o modelo espera.
   const { data, error } = await client
     .from("ai_messages")
-    .select("role, content")
+    .select("role, content, created_at")
     .eq("chat_id", chatId)
-    .order("created_at", { ascending: true })
+    .order("created_at", { ascending: false })
     .limit(CONFIG.maxHistoryMessages + 1);
 
   if (error) {
@@ -422,12 +526,13 @@ async function loadHistory(
     return { ok: false, error: "Erro ao carregar histórico" };
   }
 
-  const messages: ChatMessage[] = (data ?? []).map(
-    (m: { role: string; content: string }) => ({
+  const messages: ChatMessage[] = (data ?? [])
+    .slice()
+    .reverse()                        // volta à ordem cronológica
+    .map((m: { role: string; content: string }) => ({
       role: m.role === "assistant" ? "assistant" : "user",
       content: m.content,
-    })
-  );
+    }));
   return { ok: true, messages };
 }
 
@@ -478,6 +583,12 @@ async function generateReply(
 > {
   let lastErr = "no attempts";
 
+  // Últimas falas da própria IA — base de comparação anti-repetição
+  const recentAiReplies = messages
+    .filter((m) => m.role === "assistant")
+    .slice(-3)
+    .map((m) => m.content);
+
   for (const { id: model, provider, timeoutMs } of CONFIG.models) {
     const attempt =
       provider === "gemini"
@@ -499,6 +610,16 @@ async function generateReply(
           model,
           preview: attempt.content.slice(0, 150),
         });
+        continue;
+      }
+
+      // Guarda anti-"disco riscado". As penalidades ajudam mas não
+      // garantem: já vimos a IA abrir 8 respostas seguidas com
+      // "Que confiança toda é essa?". Aqui a checagem é determinística
+      // — se a fala repete as anteriores, descarta e tenta outro modelo.
+      if (isTooSimilarToRecent(cleaned, recentAiReplies)) {
+        lastErr = `${model}: repetitive`;
+        log("warn", "repetitive_reply", { model, preview: cleaned.slice(0, 90) });
         continue;
       }
 
@@ -600,29 +721,51 @@ async function runSelfTest(parsed: {
     });
   }
 
-  const results: unknown[] = [];
-  for (const t of turns) {
-    const msgs: ChatMessage[] = [
-      {
-        role: "system",
-        content:
-          systemPrompt +
-          `
+  // CONVERSA DE VERDADE, com histórico acumulado.
+  //
+  // A versão anterior mandava cada frase isolada — e foi por isso que
+  // o teste passou enquanto a IA entrava em "disco riscado" no app.
+  // Repetição só aparece quando o modelo vê as PRÓPRIAS falas
+  // anteriores. Teste sem histórico não prova nada num chat.
+  const conversation: ChatMessage[] = [
+    {
+      role: "system",
+      content:
+        systemPrompt +
+        `
 
 FORMATO DE SAÍDA (regra inviolável):
 - Responda APENAS com a fala de Helena. Uma única mensagem. Sem prefixo "Helena:".
 - NUNCA liste opções ou alternativas.
 - NUNCA explique seu raciocínio, nível, análise ou regra.
 - NUNCA escreva uma única palavra em inglês.`,
-      },
-      { role: "user", content: t.content },
-    ];
-    const r = await generateReply(msgs);
-    results.push(
-      r.ok
-        ? { user: t.content, ia: r.content, model: r.model }
-        : { user: t.content, erro: r.error }
-    );
+    },
+  ];
+
+  const results: unknown[] = [];
+  for (const t of turns) {
+    conversation.push({ role: "user", content: t.content });
+
+    // Mesmo caminho do app: linha vermelha resolve sem IA
+    if (hitsRedLine(t.content)) {
+      const cut = pickCutResponse(
+        slug,
+        conversation.filter((m) => m.role === "assistant").slice(-3).map((m) => m.content),
+      );
+      conversation.push({ role: "assistant", content: cut });
+      results.push({ user: t.content, ia: cut, model: "linha-vermelha (sem IA)" });
+      continue;
+    }
+
+    const r = await generateReply(conversation);
+    if (r.ok) {
+      conversation.push({ role: "assistant", content: r.content });
+      results.push({ user: t.content, ia: r.content, model: r.model });
+    } else {
+      const fb = pickFallback(slug);
+      conversation.push({ role: "assistant", content: fb });
+      results.push({ user: t.content, ia: fb, model: "fallback (todos falharam)" });
+    }
   }
 
   return new Response(
@@ -675,6 +818,11 @@ async function callGemini(
       temperature: CONFIG.temperature,
       topP: CONFIG.topP,
       maxOutputTokens: CONFIG.maxTokens,
+      // Sem penalidade o modelo entra em "disco riscado": vê as
+      // próprias falas no histórico e repete a mesma abertura em
+      // toda resposta ("Que confiança toda é essa?").
+      frequencyPenalty: CONFIG.frequencyPenalty,
+      presencePenalty: CONFIG.presencePenalty,
     };
     if (supportsThinking) {
       // Sem "pensamento": queremos a fala da personagem, não análise.
@@ -794,6 +942,8 @@ async function callOpenRouter(
         max_tokens: CONFIG.maxTokens,
         temperature: CONFIG.temperature,
         top_p: CONFIG.topP,
+        frequency_penalty: CONFIG.frequencyPenalty,
+        presence_penalty: CONFIG.presencePenalty,
         // Todo free é modelo de raciocínio. Pedimos o MÍNIMO de
         // "pensamento" e que ele não venha na resposta — é o que
         // impede o vazamento tipo "Why this line doesn't work on...".
@@ -924,12 +1074,69 @@ function isLikelyThinking(text: string): boolean {
     /^\s*-\s+\w+.*\b(is|are|would|should)\b.*:/im,   // bullet analítico
     /\b(level|nivel|tier) \d\b.*\b(response|reply|resposta)\b/i,
     /\bplayful skeptic\b/i,
+
+    // ── Vazamento capturado no teste anti-loop (31/07) ─────────
+    // "We need to respond to the last message only: ... According to
+    //  examples: ... But we must not repeat exact phrase..."
+    // O filtro só cobria "I need to", não a primeira pessoa do plural
+    // nem o vocabulário de quem está conferindo as regras do prompt.
+    /\bwe (need|should|must|have|can|will)\b/i,
+    /\baccording to (the )?(examples?|rules?|prompt|instructions?)\b/i,
+    /\b(must|should) (not )?(repeat|start|use|vary|avoid|keep)\b/i,
+    /\bfirst response\b/i,
+    /\bkeep (it )?short\b/i,
+    /\bso we can\b/i,
+    /\bprior \w+ responses?\b/i,
+    /\bhe asks\b/i,
+    /\bwe respond\b/i,
   ];
   return markers.some((rx) => rx.test(text));
 }
 
 function wordCount(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
+}
+
+/** Normaliza para comparação: minúsculas, sem acento e sem pontuação. */
+function normalizeForCompare(text: string): string[] {
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/**
+ * A fala nova é praticamente a mesma de uma recente?
+ *
+ * Dois sinais, ambos observados no bug real do "disco riscado":
+ *  1. mesma abertura (as 4 primeiras palavras) — foi assim que oito
+ *     respostas seguidas começaram com "Que confiança toda é essa";
+ *  2. sobreposição alta de vocabulário (Jaccard > 0.55) — pega a
+ *     variação cosmética que diz exatamente a mesma coisa.
+ */
+function isTooSimilarToRecent(candidate: string, recent: string[]): boolean {
+  if (!recent.length) return false;
+
+  const cand = normalizeForCompare(candidate);
+  if (cand.length < 3) return false;
+  const candOpening = cand.slice(0, 4).join(" ");
+  const candSet = new Set(cand);
+
+  return recent.some((prev) => {
+    const prevWords = normalizeForCompare(prev);
+    if (prevWords.length < 3) return false;
+
+    if (prevWords.slice(0, 4).join(" ") === candOpening) return true;
+
+    const prevSet = new Set(prevWords);
+    let shared = 0;
+    for (const w of candSet) if (prevSet.has(w)) shared++;
+    const union = new Set([...candSet, ...prevSet]).size;
+    return union > 0 && shared / union > 0.55;
+  });
 }
 
 /**
